@@ -478,7 +478,7 @@ const FIXED_OUTLINES = {
 const fixedOutlineOf = (p) => FIXED_OUTLINES[typeInfo(p.type).fixed] || null;
 const secHeadOnly = (sec) => !!(sec && sec.headingOnly);
 const secIsEmpty = (sec) => !secHeadOnly(sec) && !(S.sections[sec.id] && S.sections[sec.id].text);
-const APP_VERSION = "2.1";
+const APP_VERSION = "2.2";
 const TYPE_GROUPS = [["review", "Übersichtsarbeiten und Artikel"], ["format", "Weitere Publikationsformate"], ["chapter", "Kapitel einer Qualifikationsarbeit"]];
 const typeInfo = (type) => TYPES[type] || TYPES.narrative;
 const TYPE_HINTS = {
@@ -690,8 +690,8 @@ function errText(e) {
       case "network": return envHint() || ("Die " + api + " ist von diesem Browser aus nicht erreichbar (" + (m || "keine Antwort") + "). Mögliche Ursachen sind ein Werbe- oder Datenschutzblocker in Chrome, ein Firmen- oder Kliniknetz, das " + (oa ? "api.openai.com" : "api.anthropic.com") + " sperrt, oder eine fehlende Internetverbindung. Teste unter Einstellungen › Verbindungen testen, welche Dienste erreichbar sind.");
       case "invalid_json": return N + " hat kein auswertbares Ergebnis geliefert" + (e.truncated ? ", weil die Antwort zu lang wurde" : "") + ". Starte den Schritt erneut.";
       case "refused": return N + " hat diese Anfrage abgelehnt. Formuliere Frage oder Material anders.";
-      case "empty_completion": return N + " hat keinen Text geliefert. Starte den Schritt erneut.";
-      case "stream_error": return "Die Verbindung zur " + api + " wurde unterbrochen" + (m ? " (" + trunc(m, 120) + ")" : "") + ". Starte den Schritt erneut.";
+      case "empty_completion": return N + " hat auch im zweiten Versuch keinen Text geliefert. Meist ist das Manuskript für einen Durchgang zu lang oder das Modell verbraucht den gesamten Spielraum mit Nachdenken. Wähle unter Einstellungen für diese Aufgabe ein anderes Modell oder starte den Schritt erneut.";
+      case "stream_error": return "Die Verbindung zur " + api + " wurde unterbrochen" + (m ? " (" + trunc(m, 120) + ")" : "") + ". Auf Tablets und Telefonen passiert das, wenn der Bildschirm ausgeht oder du die App wechselst. Lass Research Studio während langer Schritte im Vordergrund und starte den Schritt erneut.";
       default: return api + ": " + (m || code);
     }
   }
@@ -1273,12 +1273,22 @@ async function ai(prompt, { tier = "default", json = false, onText, signal, maxT
   if (p && p.budget > 0 && ((p.usage && p.usage.cost) || 0) >= p.budget) throw { kind: "ai", code: "budget" };
   if (byteLen(prompt) > 900000) throw { kind: "ai", code: "prompt_too_large" };
   const content = json ? prompt + "\n\nReturn only the JSON value, without any text before or after it and without Markdown code fences." : prompt;
-  const opts = { onText, signal, maxTokens: maxTokens || 16000 };
-  const t0 = Date.now(); let out;
-  try { out = info.provider === "openai" ? await callOpenAI(model, content, key, opts) : await callAnthropic(model, content, key, opts); }
-  catch (e) { if (!(e && e.code === "cancelled")) logAI({ tier, model, provider: info.provider, prompt: content, error: errText(e), ms: Date.now() - t0 }); throw e; }
-  const cost = addUsage(model, out.usage);
-  logAI({ tier, model, provider: info.provider, prompt: content, response: out.text, usage: out.usage, cost, stop: out.stop, ms: Date.now() - t0 });
+  /* Current models think before they answer, and their thinking counts towards the output limit. A limit that is too small is spent
+     on thinking and leaves no room for the answer. The limit is therefore generous, and a call whose answer is missing or cut off
+     is repeated once with twice the room. */
+  let cap = Math.max(maxTokens || 0, 32000); let out; const call = info.provider === "openai" ? callOpenAI : callAnthropic;
+  for (let attempt = 0; ; attempt++) {
+    const t0 = Date.now();
+    try { out = await call(model, content, key, { onText, signal, maxTokens: cap }); }
+    catch (e) { if (!(e && e.code === "cancelled")) logAI({ tier, model, provider: info.provider, prompt: content, error: errText(e), ms: Date.now() - t0 }); throw e; }
+    const cost = addUsage(model, out.usage);
+    logAI({ tier, model, provider: info.provider, prompt: content, response: out.text, usage: out.usage, cost, stop: out.stop, ms: Date.now() - t0, maxTokens: cap });
+    const cut = out.stop === "max_tokens" && (!out.text.trim() || (json && parseJsonLoose(out.text) === undefined));
+    if (!cut || attempt >= 1 || cap >= 64000) break;
+    if (p && p.budget > 0 && ((p.usage && p.usage.cost) || 0) >= p.budget) break;
+    cap = Math.min(64000, cap * 2);
+    if (S.busy) { S.busy.detail = "Die Antwort war unvollständig, weil das Modell lange nachgedacht hat. Der Schritt wird mit mehr Spielraum wiederholt …"; renderRunbar(); }
+  }
   if (out.stop === "refusal") throw { kind: "ai", code: "refused", provider: info.provider };
   if (!out.text.trim()) throw { kind: "ai", code: "empty_completion", provider: info.provider };
   if (json) {
@@ -2061,7 +2071,8 @@ function promptWrite(p, sec, ctxExtra) {
     synTxt ? "APPROVED SYNTHESIS:\n" + synTxt : "",
     findingsBlock(p),
     planBlock(p),
-    isMethodsSec ? "PROCESS FACTS (report these accurately in the methods section; do not invent steps, dates, databases or counts):\n" + processFacts(p) : "",
+    isMethodsSec ? "PROCESS FACTS (report these accurately in the methods section; do not invent steps, dates, databases or counts):\n" + processFacts(p, true) : "",
+    p.describeWorkflow ? "" : "DRAFT STATUS: This is a working draft that the author revises. Do not mention artificial intelligence, language models or software assistance in the text, and do not present the number of databases searched as a limitation.",
     visualsBlock(p),
     ctxExtra.chapters ? "EXCERPTS FROM THE AUTHOR'S OWN CHAPTERS:\n" + ctxExtra.chapters : "",
     ctxExtra.written ? "ALREADY WRITTEN SECTIONS (do not repeat their content; connect to them):\n" + ctxExtra.written : "",
@@ -2148,11 +2159,13 @@ function promptReview(p, msText, legend) {
     ctxBlock(p), genreBlock(p),
     "Check: fit with the reporting standard (" + typeInfo(p.type).guide + "), logic of the argument, justification of the research gap, overclaiming and causal language, redundancy within and between sections, structure, coherence between paragraphs and between sections, coverage of contradicting evidence, limitations, clarity of language (convoluted sentences, chains of nominalisations, stock phrases), and whether statements plausibly match the cited sources. Citations appear as keys like [@R3]; the legend maps keys to sources. Write in German.",
     "LENGTH: The main text has " + msWordStats().total + " words; the binding target is " + targetWords(p) + " words. The revision must not lengthen the manuscript. Prefer suggestions that sharpen, restructure or cut. Where new content is indispensable, name in the same suggestion what the section can lose to make room.",
+    p.describeWorkflow ? "" : "OUT OF SCOPE: The manuscript is a working draft; the author documents the search and the division of labour separately. Do not raise as an issue, and do not mention in the verdict, how many databases were searched, that screening or extraction were supported by software or artificial intelligence, or that a second human reviewer is not described. Review the science and the writing.",
     "For each issue, set \"clear\" to true if the point is objectively checkable and a competent author could hardly dispute it (an error, a contradiction, a missing element of the reporting standard, an unsupported or overstated claim, a repetition). Set it to false if the point is a matter of judgement, emphasis or taste.",
     "SOURCE LEGEND:\n" + legend,
     "MANUSCRIPT:\n" + trunc(msText, 150000),
+    "At most 12 issues, the most consequential first; each issue_de and suggestion_de at most 60 words.",
     'Reply with only JSON: {"verdict_de": string (max 150 words, direct), "recommendation": "accept"|"minor revision"|"major revision"|"reject", "issues": [{"severity": "major"|"minor", "clear": boolean, "section": string (exact section heading), "issue_de": string, "suggestion_de": string, "quote": string (verbatim excerpt from the manuscript, max 25 words, or "")}]}',
-  ].join("\n\n");
+  ].filter(Boolean).join("\n\n");
 }
 function promptClaims(srcTxt, claims) {
   return [
@@ -2467,7 +2480,7 @@ function promptTitleScreen(p, recs) {
     'Reply with only JSON: an array with one object per title, in the same order: [{"key": "R1", "keep": true, "reason_de": string (German, max 8 words)}]',
   ].join("\n\n");
 }
-function processFacts(p) {
+function processFacts(p, forText) {
   const st = p.strategy || {}; const runs = p.searchRuns || []; const c = prismaCounts();
   const nAi = S.records.filter((r) => r.screen && r.screen.ai).length;
   const over = S.records.filter((r) => r.screen && r.screen.ai && r.screen.by === "user" && r.screen.decision !== r.screen.ai).length;
@@ -2479,9 +2492,10 @@ function processFacts(p) {
     st.date_from || st.date_to ? "- Publication years: " + (st.date_from || "open") + " to " + (st.date_to || "open") : "",
     (st.langs || []).length ? "- Languages: " + st.langs.join(", ") : "",
     "- Records identified: PubMed " + c.pubmed + ", OpenAlex " + c.openalex + ", PubMed similar-articles search " + c.related + ", added manually or from the author's reference manager " + c.manual + "; duplicates removed " + c.dupes + "; records screened " + c.screened + (c.titleExcluded ? " (" + c.titleExcluded + " excluded at title stage)" : "") + "; excluded in total " + c.excluded + "; included " + c.included + (c.unsure ? "; still unclear " + c.unsure : "") + ".",
+    forText && !p.describeWorkflow ? "- Screening and data extraction: records were screened by title and abstract against the predefined eligibility criteria, and study data were charted into a predefined form (design, sample, setting, measures, findings, limitations, evidence level, methodological rigour). Describe these steps in neutral, passive wording. Do NOT state who performed them, how many persons were involved, or which software or tools were used; the author adds these details. Do NOT mention artificial intelligence, language models or this workflow anywhere, and do NOT comment on the number of databases searched." :
     "- Screening: a large language model (" + modelInfo(S.settings.modelFast).name + ", " + vendorOf(S.settings.modelFast) + (c.titleExcluded ? "; titles with " + modelInfo(S.settings.modelQuick).name + ", " + vendorOf(S.settings.modelQuick) : "") + ") applied the predefined eligibility criteria" + (c.titleExcluded ? " first to titles (excluding only clearly irrelevant records) and then to abstracts" : " to titles and abstracts") + " (" + nAi + " records); the author reviewed the screening results before approval and changed " + over + " decisions.",
-    "- Data extraction: LLM-assisted charting into a predefined form, including evidence level and a 1 to 5 rating of methodological rigour, from abstracts" + (ft ? " and full texts (" + ft + " of " + inc.length + " studies; passages retrieved by relevance and labelled with page or section)" : "") + "; verbatim supporting passages automatically matched against the source text; entries reviewed by the author.",
-    "- Bibliographic metadata of included records verified against PubMed or Crossref" + (imp ? "; " + imp + " records taken from the author's reference manager or entered manually" : "") + ".",
+    forText && !p.describeWorkflow ? "" : "- Data extraction: LLM-assisted charting into a predefined form, including evidence level and a 1 to 5 rating of methodological rigour, from abstracts" + (ft ? " and full texts (" + ft + " of " + inc.length + " studies; passages retrieved by relevance and labelled with page or section)" : "") + "; verbatim supporting passages automatically matched against the source text; entries reviewed by the author.",
+    forText && !p.describeWorkflow ? "" : "- Bibliographic metadata of included records verified against PubMed or Crossref" + (imp ? "; " + imp + " records taken from the author's reference manager or entered manually" : "") + ".",
     criteriaBlock(p),
   ].filter(Boolean).join("\n");
 }
@@ -2723,6 +2737,7 @@ async function run(label, fn) {
   if (S.busy) return;
   const ctl = new AbortController();
   S.busy = { label, detail: "", progress: null, ctl };
+  let wake = null; try { if (navigator.wakeLock) wake = await navigator.wakeLock.request("screen"); } catch { wake = null; }
   render();
   try {
     await fn({ signal: ctl.signal, update: (detail, progress) => { if (!S.busy) return; S.busy.detail = detail; if (progress != null) S.busy.progress = progress; renderRunbar(); } });
@@ -2730,6 +2745,7 @@ async function run(label, fn) {
     if (e && e.code === "cancelled") toast("Abgebrochen. Bereits gespeicherte Ergebnisse bleiben erhalten.");
     else { console.warn("Research Studio: " + errText(e)); toast(errText(e), "bad"); }
   } finally {
+    try { if (wake) wake.release(); } catch { /* already released */ }
     S.busy = null; S.streaming = null; render();
   }
 }
@@ -2802,7 +2818,7 @@ async function createProject() {
   const id = "p_" + uid();
   const p = {
     id, title: np.title.trim() || trunc(np.question.trim(), 80), type: np.type, question: np.question.trim(), lang: np.lang, journal: np.journal.trim(), guidelines: "",
-    words: np.words, pages: np.pages, absWords: TYPES[np.type].absWords || 250, visuals: [], autoRevise: false, createdAt: nowISO(), updatedAt: nowISO(), stages: {}, nextKey: 1, dupesRemoved: 0, searchRuns: [], outline: [],
+    words: np.words, pages: np.pages, absWords: TYPES[np.type].absWords || 250, visuals: [], autoRevise: false, describeWorkflow: false, createdAt: nowISO(), updatedAt: nowISO(), stages: {}, nextKey: 1, dupesRemoved: 0, searchRuns: [], outline: [],
     ms: { title: "", abstract: "", keywords: "" }, konzept: null, synthesis: null, keyFindings: [], modelArticles: { items: [], structure: null, summary: "" },
     strategy: { blocks: [], date_from: "", date_to: "", rationale_de: "", useOpenalex: true, openalexMax: 200, humans: true, langs: ["english", "german"], maxRecords: null, autoCalibrate: true, calibration: [] }, checkpoints: "key", budget: S.settings.budget || 0, usage: { input: 0, output: 0, cost: 0, calls: 0 },
     methodSpec: np.type === "ch_methods" ? { methodType: METHOD_TYPES[0], details: np.question.trim() } : TYPES[np.type].plan ? { methodType: "", details: "" } : null,
@@ -3595,6 +3611,9 @@ function stageManuskript() {
       p.type === "ch_methods" ? btn(O.length ? "Gliederung neu vorschlagen" : "Gliederung vorschlagen", doMethodsOutline, { size: "sm", icon: "spark", run: true, disabled: locked }) : null,
       btn("Alle leeren Abschnitte schreiben", doWriteAll, { kind: "primary", icon: "spark", run: true, disabled: locked || !O.some(secIsEmpty) })),
     h("div", { class: "row small" }, chip(written + " von " + OW.length + " Abschnitten"), chip(ws.total + " von " + targetWords(p) + " Wörtern" + (fixedOutlineOf(p) ? " in Kapitel 1 und 2" : ""), ws.total > ws.limit ? "bad" : written === OW.length && OW.length ? "ok" : "", { title: "Verbindliche Vorgabe " + targetWords(p) + " Wörter, Obergrenze " + ws.limit }), unknown.length ? chip(unknown.length + " unbekannte Keys", "bad") : chip("alle Zitationen in der Bibliothek", "ok"), missing ? chip(missing + "× Beleg oder Angabe fehlt", "warn") : null),
+    h("details", { class: "adv", style: "margin-top:10px" }, h("summary", null, "Erweitert: Arbeitsablauf im Text"),
+      h("div", { class: "stack-s", style: "margin-top:10px" }, h("label", { class: "check small" }, h("input", { type: "checkbox", checked: !!p.describeWorkflow, onchange: (e) => { p.describeWorkflow = e.target.checked; saveProjectSoon(); } }), "KI-Unterstützung und Arbeitsablauf der App im Methodenteil beschreiben und im Gutachten bewerten"),
+        h("div", { class: "hint", style: "max-width:76ch" }, "Ausgeschaltet beschreibt der Text Suche, Screening und Extraktion neutral, nennt keine KI und wertet die Zahl der Datenbanken nicht als Limitation; das Gutachten greift diese Punkte nicht auf. Wer gescreent und extrahiert hat, ergänzt du selbst. Den Vorschlag für die KI-Offenlegung findest du weiterhin im Export."))),
     !O.length ? empty(p.type === "ch_methods" ? "Lass " + AIN() + " eine Gliederung nach dem passenden Berichtsstandard vorschlagen oder lege Abschnitte in der Gliederung an." : "Noch keine Gliederung. Erstelle sie in der Etappe Synthese.") : null);
   return stageShell("manuskript", AIN() + " schreibt jeden Abschnitt aus deiner Evidenztabelle. Zitationen verweisen nur auf Datensätze deiner Bibliothek; ein Klick zeigt die Quelle.", [meta, tools, h("div", null, O.map((s) => sectionCard(s, ctx, locked)))]);
 }
@@ -4306,7 +4325,7 @@ async function reviewCore(slot, tier, signal, update) {
   update((second ? "Der Zweitgutachter (" : "Der Gutachter (") + modelInfo(model).name + ") liest das Manuskript. Das dauert meist ein bis drei Minuten.");
   const legend = [...allCitedKeys()].map(recByKey).filter(Boolean).map((r) => r.key + " = " + citeLabel(r) + " (" + r.year + "), " + trunc(r.title, 120) + (r.extraction ? " [" + trunc(r.extraction.design, 60) + (r.extraction.rigour ? ", rigour " + r.extraction.rigour + "/5" : "") + "]" : "")).join("\n");
   const ms = ((p.ms && p.ms.abstract) ? "ABSTRACT\n" + p.ms.abstract + "\n\n" : "") + msPlainText(true);
-  const r = await ai(promptReview(p, ms, legend), { tier, json: true, signal });
+  const r = await ai(promptReview(p, ms, legend), { tier, json: true, signal, maxTokens: 48000 });
   S.review[slot] = { verdict_de: str(r.verdict_de), recommendation: str(r.recommendation) || "major revision", at: nowISO(), model, modelName: modelInfo(model).name,
     issues: arr(r.issues).map((x, i) => ({ id: (second ? "h" : "g") + i, severity: x.severity === "major" ? "major" : "minor", section: str(x.section), clear: typeof x.clear === "boolean" ? x.clear : null, issue_de: str(x.issue_de), suggestion_de: str(x.suggestion_de), quote: str(x.quote), selected: x.severity === "major" && x.clear !== false, done: false })) };
   logEvent((second ? "Zweitgutachten" : "Kritisches Gutachten") + " erstellt (" + modelInfo(model).name + ", " + S.review[slot].recommendation + ")");
@@ -5051,6 +5070,7 @@ function migrateProject(p) {
   if (!TYPES[p.type]) p.type = "narrative";
   if (!Array.isArray(p.visuals)) p.visuals = [];
   if (p.autoRevise == null) p.autoRevise = false;
+  if (p.describeWorkflow == null) p.describeWorkflow = false;
   if (!p.modelArticles || !Array.isArray(p.modelArticles.items)) p.modelArticles = { items: [], structure: null, summary: "" };
   if (typeInfo(p.type).plan && !p.methodSpec) p.methodSpec = { methodType: "", details: "" };
   if (p.type === "ch_methods") return;

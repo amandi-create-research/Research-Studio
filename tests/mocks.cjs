@@ -9,7 +9,7 @@ function kindOf(prompt) {
   const k = [
     [/meticulous managing editor/, "verify"], [/A check of the revised section found/, "repair"], [/TASK: Revise the section/, "revise"],
     [/TASK: Condense this section/, "condense"], [/Expand it to about/, "expand"], [/TASK: Write the section/, "write"],
-    [/You are Reviewer ([ABC]) \(/, "reviewer"], [/You are the handling editor/, "editor"], [/Fact-check each CLAIM/, "claims"], [/Classify each SENTENCE/, "classify"],
+    [/You are Reviewer ([ABCX]) \(/, "reviewer"], [/You are the handling editor/, "editor"], [/Fact-check each CLAIM/, "claims"], [/Classify each SENTENCE/, "classify"],
     [/Audit the novelty of the planned manuscript/, "novelty"], [/Produce an analytic synthesis, an argument plan/, "synthesis"], [/preliminary GRADE assessment/, "grade"],
     [/Give a preliminary appraisal of each study/, "appraise"], [/Structure the evidence findings below/, "ledger"], [/Extract study data for an evidence table/, "extract"],
     [/Screen each record by title and abstract/, "screen"], [/Pre-screen by TITLE only/, "titlescreen"], [/Design a transparent, reproducible literature search/, "strategy"],
@@ -44,7 +44,7 @@ function makeResponder(state) {
     const kind = kindOf(prompt);
     const cur = (prompt.match(/<<<\n([\s\S]*?)\n>>>/) || [])[1] || "";
     const sec = (prompt.match(/CURRENT TEXT OF THE SECTION "([^"]+)"/) || [])[1] || (prompt.match(/Write the section "([^"]+)"/) || [])[1] || (prompt.match(/^SECTION: (.+)$/m) || [])[1] || "";
-    const role = (prompt.match(/You are Reviewer ([ABC]) \(/) || [])[1] || "";
+    const role = (prompt.match(/You are Reviewer ([ABCX]) \(/) || [])[1] || "";
     state.calls.push({ kind, sec, role, len: prompt.length, prompt });
     switch (kind) {
       case "ping": return "OK";
@@ -125,7 +125,7 @@ function makeResponder(state) {
       case "reviewer": {
         const heads = [...((prompt.split("MANUSCRIPT:\n<<<\n")[1] || "").matchAll(/^## (.+)$/gm))].map((m) => m[1].trim());
         const h0 = heads[0] || "Introduction", h1 = heads[1] || h0, h2 = heads[2] || h1;
-        const I = { A: [["major", true, h0, "Kausale Formulierung trotz Beobachtungsdaten."], ["minor", true, h1, "Methodische Transparenz der Literaturauswahl fehlt."]], B: [["major", true, h0, "Beitrag gegenüber früheren Arbeiten zu wenig abgegrenzt."], ["minor", false, h2, "Gegenposition zu knapp."]], C: [["minor", true, h1, "Redundanz zwischen zwei Absätzen."], ["optional", false, h2, "Ton glätten."]] }[role];
+        const I = { X: [["major", true, h0, "These und Beitrag gegenüber früheren Arbeiten schärfen."], ["minor", true, h1, "Redundanz zwischen zwei Absätzen."], ["minor", false, h2, "Gegenposition zu knapp."]], A: [["major", true, h0, "Kausale Formulierung trotz Beobachtungsdaten."], ["minor", true, h1, "Methodische Transparenz der Literaturauswahl fehlt."]], B: [["major", true, h0, "Beitrag gegenüber früheren Arbeiten zu wenig abgegrenzt."], ["minor", false, h2, "Gegenposition zu knapp."]], C: [["minor", true, h1, "Redundanz zwischen zwei Absätzen."], ["optional", false, h2, "Ton glätten."]] }[role];
         return JSON.stringify({ verdict_de: "Gutachten " + role, recommendation: "major revision", issues: I.map(([sv, cl, s, t]) => ({ severity: sv, clear: cl, section: s, quote: "", issue_de: t, rationale_de: "Begründung " + role, suggestion_de: "Konkreter Vorschlag " + role, criterion: role === "A" && sv === "minor" ? "PRISMA 2020 item 7" : "" })) });
       }
       case "editor": {

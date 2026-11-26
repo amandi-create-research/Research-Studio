@@ -2,9 +2,9 @@
 
 Research Studio ist eine einzelne HTML-Datei (`Research Studio.html`). Öffne sie in Google Chrome; Projekte liegen im Speicher des Browsers.
 
-## Version 2.3
+## Version 2.4
 
-Research Studio begleitet den ganzen Forschungsablauf in neun Etappen: Forschungsdesign, Literatursuche, Screening, Extraktion und Bewertung, Evidenzregister, Argumentation, Manuskript, Gutachten und Revision, Einreichung und Export. Was sich gegenüber 2.2 geändert hat, steht in `CHANGELOG_v2.3.md`; Testergebnisse in `TEST_REPORT_v2.3.md`; die Zuordnung jeder Anforderung zum Code in `IMPLEMENTATION_CHECKLIST_v2.3.md`.
+Research Studio begleitet den ganzen Forschungsablauf in neun Etappen: Forschungsdesign, Literatursuche, Screening, Extraktion und Bewertung, Evidenzregister, Argumentation, Manuskript, Gutachten und Revision, Einreichung und Export. Die Änderungen der Version 2.4 (stabile Gutachten, Modell je Arbeitsschritt, schnellere Abläufe, inhaltsbezogene Überschriften) stehen in `CHANGELOG_v2.4.md`. Was sich gegenüber 2.2 geändert hat, steht in `CHANGELOG_v2.3.md`; Testergebnisse in `TEST_REPORT_v2.3.md`; die Zuordnung jeder Anforderung zum Code in `IMPLEMENTATION_CHECKLIST_v2.3.md`.
 
 ### Datenquellen
 - Direkt abgefragt: PubMed, Europe PMC, OpenAlex, Crossref, Semantic Scholar (optional mit eigenem Schlüssel), Unpaywall (braucht eine Kontakt-E-Mail unter Einstellungen).

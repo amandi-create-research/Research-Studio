@@ -1,14 +1,14 @@
-/* Research Studio v2.3 test suite. Runs the real application in Chromium. Language models and literature services are
+/* Research Studio v2.4 test suite. Runs the real application in Chromium. Language models and literature services are
    replaced by the MOCK layer in mocks.cjs, and PubMed by test fixtures injected into the page. All results are mock
    results: they verify the application's logic, safeguards and data flow, never the scientific quality of real model output.
    Run: cd tests && npm install && node e2e.cjs   (results in tests/out/) */
 const { chromium } = require("playwright");
 const fs = require("fs"); const path = require("path"); const JSZip = require("jszip");
 const { Q, records: FIX } = require("./fixtures.cjs");
-const { makeResponder, sse, sseOpenAI, literatureRoute, wc } = require("./mocks.cjs");
+const { makeResponder, sse, sseOpenAI, literatureRoute, wc, kindOf } = require("./mocks.cjs");
 const APP = "file://" + encodeURI(path.resolve(__dirname, "..", "Research Studio.html"));
 const OUT = path.join(__dirname, "out"); fs.mkdirSync(path.join(OUT, "shots"), { recursive: true });
-const results = []; const metrics = {};
+const results = []; const metrics = {}; let scWriteG = "";
 const ok = (group, name, cond, detail) => { results.push({ group, name, ok: !!cond, detail: detail == null ? "" : String(detail) }); console.log((cond ? "PASS " : "FAIL ") + "[" + group + "] " + name + (detail ? "  [" + String(detail).slice(0, 300) + "]" : "")); };
 const state = { calls: [], requests: [], lit: [], cacheSeen: new Set(), question: Q };
 const respond = makeResponder(state);
@@ -31,8 +31,18 @@ const respond = makeResponder(state);
       const body = JSON.parse(route.request().postData()); const content = body.messages[0].content;
       const prompt = typeof content === "string" ? content : content.map((b) => b.text).join("\n\n");
       const cacheBlock = Array.isArray(content) ? content.find((b) => b.cache_control) : null;
-      state.requests.push({ provider: "anthropic", model: body.model, max_tokens: body.max_tokens, effort: body.output_config && body.output_config.effort, cached: !!cacheBlock, len: prompt.length });
+      const reqKind = kindOf(prompt); const reqRole = (prompt.match(/You are Reviewer ([ABCX]) \(/) || [])[1] || "";
+      const rec = { provider: "anthropic", model: body.model, max_tokens: body.max_tokens, effort: body.output_config && body.output_config.effort, thinking: body.thinking || null, cached: !!cacheBlock, len: prompt.length, kind: reqKind, role: reqRole, t0: Date.now() };
+      state.requests.push(rec);
       if (state.delayMs) { await new Promise((r) => setTimeout(r, state.delayMs)); }
+      if (reqKind === "reviewer" && state.reviewerDelayMs) { await new Promise((r) => setTimeout(r, state.reviewerDelayMs)); }
+      rec.t1 = Date.now();
+      if (reqKind === "reviewer" && state.failReviewerRole === reqRole) { state.calls.push({ kind: "reviewer", role: reqRole, failed: true, prompt }); return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: { type: "invalid_request_error", message: "test: reviewer request rejected" } }) }).catch(() => {}); }
+      if (reqKind === "reviewer" && state.streamErrorReviewerRole === reqRole) {
+        const full = respond(prompt); const cut = full.slice(0, full.indexOf("}", full.indexOf('"issues"')) + 1);
+        const ev = (o) => "event: " + o.type + "\ndata: " + JSON.stringify(o) + "\n\n";
+        return route.fulfill({ status: 200, contentType: "text/event-stream", body: ev({ type: "message_start", message: { usage: { input_tokens: 1000, output_tokens: 1 } } }) + ev({ type: "content_block_delta", delta: { type: "text_delta", text: cut } }) + ev({ type: "error", error: { type: "api_error", message: "test: connection lost" } }) }).catch(() => {});
+      }
       if (state.rejectEffortFor && body.model === state.rejectEffortFor && body.output_config) return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: { type: "invalid_request_error", message: "output_config.effort: Extra inputs are not permitted" } }) }).catch(() => {});
       const txt = respond(prompt); const last = state.calls[state.calls.length - 1];
       if (last.kind === "reviewer" && state.cutFirstReviewer) { state.cutFirstReviewer = false; last.cut = true; return route.fulfill({ status: 200, contentType: "text/event-stream", body: sse("", "max_tokens") }).catch(() => {}); }
@@ -119,7 +129,7 @@ const respond = makeResponder(state);
   const bud = await page.evaluate(async () => { S.project.budget = 0.0001; S.project.usage.cost = 0; const before = performance.now(); await new Promise((res) => { run("Budgettest", async () => { await ai(promptScreen(S.project, S.records), { task: "screen", json: true, noCache: true }); }, { kind: "screen" }).then(res); }); const t = S.tasks.items[0]; S.project.budget = 15; return { status: t.status, err: (t.errors[0] || {}).msg || "" }; });
   ok("A Budget", "Budget: Ein Aufruf, dessen ungünstigster Fall das Restbudget übersteigt, wird vor dem Senden gestoppt; Aufgabe pausiert", bud.status === "paused" && /kann bis zu/.test(bud.err), JSON.stringify(bud));
   const tq = state.requests.length; state.delayMs = 2500;
-  const to = await page.evaluate(async () => { S.settings.idleTimeoutSec = 1; try { await ai("Answer the QUESTION using only the PASSAGES", { task: "ask" }); return "no error"; } catch (e) { return e.code; } finally { S.settings.idleTimeoutSec = 240; } });
+  const to = await page.evaluate(async () => { S.settings.idleTimeoutSec = 1; try { await ai("Answer the QUESTION using only the PASSAGES", { task: "ask" }); return "no error"; } catch (e) { return e.code; } finally { delete S.settings.idleTimeoutSec; } });
   state.delayMs = 0;
   ok("A Fehlerbehandlung", "Zeitlimit: Anfrage ohne Antwort wird nach dem Limit abgebrochen, genau einmal wiederholt, dann klar gemeldet", to === "timeout" && state.requests.length - tq === 2, to + " · Versuche " + (state.requests.length - tq));
   const est = await page.evaluate(() => { const e = estimateJob("claims", 10, 14000); return e && e.cost; });
@@ -136,7 +146,8 @@ const respond = makeResponder(state);
   ok("B Discovery", "Mehrere Datenbanken: PubMed, OpenAlex und Semantic Scholar je mit Anfrage, Treffern, geladenen Datensätzen, Neuzugängen und Duplikaten protokolliert", ["PubMed", "OpenAlex", "Semantic Scholar"].every((s) => bm.runs.some((r) => r.s === s && r.total != null && r.dupes != null)) && bm.runs.find((r) => r.s === "OpenAlex").dupes === 2 && bm.runs.find((r) => r.s === "Semantic Scholar").dupes === 1, JSON.stringify(bm.runs));
   const prov = await page.evaluate(() => { const r = S.records.find((x) => x.doi === __FIX[0].doi); return { sources: r.sources, prov: (r.provenance || []).length }; });
   ok("B Discovery", "Provenienz je Datensatz: Ein in PubMed und OpenAlex gefundener Datensatz kennt beide Suchläufe", prov.prov === 2 && prov.sources.includes("OpenAlex"), JSON.stringify(prov));
-  ok("C Evidenzregister", "Register aus Extraktion: wörtlich belegte Stellen, nicht gefundene Stelle und Paraphrasen getrennt; KI-Struktur mit Widersprüchen", bm.ledger > 20 && bm.notFound === 1 && bm.verified >= 20 && bm.ledgerAI && bm.conflicts >= 2, JSON.stringify({ ledger: bm.ledger, verified: bm.verified, notFound: bm.notFound, conflicts: bm.conflicts }));
+  ok("A Tempo", "Modus Wissenschaftlich: keine KI-Strukturierung des Evidenzregisters und kein GRADE (beides nur im Modus Einreichung); spart Zeit", !bm.ledgerAI && !state.calls.some((c) => c.kind === "ledger" || c.kind === "grade"), JSON.stringify({ ledgerAI: bm.ledgerAI }));
+  ok("C Evidenzregister", "Register aus Extraktion: wörtlich belegte Stellen, nicht gefundene Stelle und Paraphrasen getrennt", bm.ledger > 20 && bm.notFound === 1 && bm.verified >= 20, JSON.stringify({ ledger: bm.ledger, verified: bm.verified, notFound: bm.notFound, conflicts: bm.conflicts }));
   ok("E Bewertung", "Designspezifische Instrumente gewählt (JBI Querschnitt, JBI Kohorte, PROBAST, CASP, AMSTAR 2)", ["jbi_cross", "jbi_cohort", "probast", "casp_qual", "amstar2"].every((t) => bm.tools.includes(t)) && bm.appraised === bm.inc, JSON.stringify(bm.tools));
   const apx = await page.evaluate(() => { const r = included().find((x) => x.appraisal && x.appraisal.tool === "probast"); const d = r.appraisal; return { overall: d.overall, d2: d.domains[1].judgment, approved: d.approved, quoteStatus: d.domains[0].vstatus }; });
   ok("E Bewertung", "Ungültiges Urteil wird zu „unklar“ statt erfunden; PROBAST-Gesamturteil folgt der Regel (eine Domäne hoch → hoch); Vorschlag nicht bestätigt", apx.d2 === "unclear" && apx.overall === "high" && apx.approved === false && apx.quoteStatus === "exact", JSON.stringify(apx));
@@ -144,7 +155,7 @@ const respond = makeResponder(state);
   const nvPrompt = state.calls.find((c) => c.kind === "novelty").prompt;
   ok("D Neuheit", "Artikeltyp-Logik im Prompt: Perspective verlangt These, Einwand und Implikationen; geringe Trefferzahl gilt nicht als Lücke", /original, defensible thesis/.test(nvPrompt) && /not established merely because few records/.test(nvPrompt));
   const syn = await page.evaluate(() => { const p = S.project; return { arg: !!(p.synthesis.argument && p.synthesis.argument.thesis), fns: p.outline.map((s) => s.fn), glossary: p.glossary.length, grade: (p.synthesis.grade || []).length }; });
-  ok("D Argumentation", "Argumentationsplan mit These, Gegenargumenten und Beitrag; jede Gliederungsposition mit eigener Funktion; Begriffsliste; GRADE je Thema", syn.arg && syn.fns.every(Boolean) && new Set(syn.fns).size === syn.fns.length && syn.glossary >= 1 && syn.grade === 2, JSON.stringify(syn));
+  ok("D Argumentation", "Argumentationsplan mit These, Gegenargumenten und Beitrag; jede Gliederungsposition mit eigener Funktion; Begriffsliste", syn.arg && syn.fns.every(Boolean) && new Set(syn.fns).size === syn.fns.length && syn.glossary >= 1, JSON.stringify(syn));
   await page.evaluate(() => goStage("synthese")); await clearToasts(); await shot("10-argumentation", true);
   await page.evaluate(() => goStage("evidenz")); await clearToasts(); await shot("11-evidenzregister", true);
   /* interrupt the writing after two sections, reload the page, resume */
@@ -163,7 +174,10 @@ const respond = makeResponder(state);
   ok("A Wiederaufnahme", "Fortsetzen schreibt nur die fehlenden Abschnitte (keine Wiederholung erledigter Arbeit)", writesAfter - writesBefore === ms.length - 2 && a && a.stage === "manuskript", (writesAfter - writesBefore) + " von " + (ms.length - 2) + " erwarteten Schreibaufrufen");
   ok("F Manuskript", "Jeder Abschnitt innerhalb seiner Obergrenze; der überlange Entwurf wurde verdichtet, ohne Zitationen zu verlieren", ms.every((x) => x.w <= x.lim) && ms.some((x) => /verdichtet/.test(x.note)), JSON.stringify(ms.map((x) => [x.h.slice(0, 20), x.w, x.lim])));
   const wp = state.calls.filter((c) => c.kind === "write").pop().prompt;
-  ok("F Manuskript", "Schreibprompt enthält Argumentationsplan, Funktion des Abschnitts, Begriffsliste, Evidenzpaket, GRADE und Regeln zum epistemischen Status", /APPROVED ARGUMENT PLAN/.test(wp) && /ARGUMENTATIVE FUNCTION OF THIS SECTION/.test(wp) && /TERMINOLOGY/.test(wp) && /VERIFIED EVIDENCE FINDINGS FOR THIS SECTION/.test(wp) && /CERTAINTY OF EVIDENCE PER THEME/.test(wp) && /EPISTEMIC STATUS/.test(wp));
+  ok("F Manuskript", "Schreibprompt enthält Argumentationsplan, Funktion des Abschnitts, Begriffsliste, Evidenzpaket und Regeln zum epistemischen Status", /APPROVED ARGUMENT PLAN/.test(wp) && /ARGUMENTATIVE FUNCTION OF THIS SECTION/.test(wp) && /TERMINOLOGY/.test(wp) && /VERIFIED EVIDENCE FINDINGS FOR THIS SECTION/.test(wp) && /EPISTEMIC STATUS/.test(wp));
+  const synP = state.calls.find((c) => c.kind === "synthesis").prompt;
+  ok("F Überschriften", "Synthese verlangt inhaltsbezogene Überschriften, die die Argumentationslinie zeigen; Vorlagen-Etiketten sind ausdrücklich ausgeschlossen; die Formatvorlage gilt als Abfolge von Funktionen, nicht als Überschriften", /Never use generic template labels/.test(synP) && /sequence of headings alone shows the line of argument/.test(synP) && /never use these labels as headings/.test(synP));
+  ok("F Arbeitsentwurf", "Schreibprompt untersagt Hinweise auf KI, Datenbankauswahl, nur als Abstract verfügbare Quellen und den Prüfstatus im Text, auch in den Limitationen", /WORKING DRAFT: Do not mention artificial intelligence, the number or choice of databases, that sources were available only as abstracts/.test(wp) && /Limitations concern the evidence and the argument/.test(wp));
   /* context size: v2.2 method vs v2.3 method on the same project */
   const ctxCmp = await page.evaluate(() => {
     const legacy = (sec) => { const p = S.project; const inc = included(); const pri = new Set(sec.keys || []); const prioritized = [...inc.filter((r) => pri.has(r.key)), ...inc.filter((r) => !pri.has(r.key))]; let sources = ""; for (const absChars of [1600, 900, 400, 0]) { sources = prioritized.map((r) => sourcesBlock([r], { abstractChars: pri.has(r.key) ? absChars + 600 : absChars })).join("\n\n"); if (byteLen(sources) < 140000) break; } const idx = (p.outline || []).findIndex((x) => x.id === sec.id); const written = (p.outline || []).map((x, i) => ({ x, i, t: (S.sections[x.id] && S.sections[x.id].text) || "" })).filter((o) => o.t && o.x.id !== sec.id).map((o) => "## " + o.x.heading + "\n" + trunc(o.t, o.i < idx ? 2600 : 1200)).join("\n\n").slice(0, 24000); return { sources, written, chapters: "", neighbours: neighbourContext(sec) }; };
@@ -179,10 +193,12 @@ const respond = makeResponder(state);
   await page.evaluate(() => approveAndContinue("manuskript")); await idle();
   a = await drive("pruefung");
   const rv = await page.evaluate(() => { const r = S.review; const P0 = r.panel; return { mode: P0.mode, roles: Object.keys(P0.reviewers), plan: P0.editor.plan.map((x) => ({ id: x.id, sel: x.selected, done: x.done, rev: x.rev && x.rev.status, from: x.from })), conflicts: P0.editor.conflicts.length, dnc: P0.editor.do_not_change.length, revs: (r.revisions || []).map((x) => ({ h: x.heading, st: x.status, wb: x.wordsBefore, wa: x.wordsAfter, b: x.budget })), claims: visibleClaims().map((c) => ({ v: c.verdict, s: c.sentence.slice(0, 60), cited: c.cited })), allClaims: (r.claims || []).length, autoRounds: r.autoRounds, cost: S.project.usage }; });
-  ok("G Begutachtung", "Wissenschaftliches Gutachten: Rollen A und B unabhängig, danach Herausgeber; Revisionsplan mit Quellen-IDs", rv.mode === "scientific" && rv.roles.join() === "A,B" && rv.plan.length === 3 && rv.plan[0].from.join() === "A1,B1", JSON.stringify(rv.plan));
-  const revCalls = state.calls.filter((c) => c.kind === "reviewer"); const revReqs = state.requests.filter((r) => r.cached);
+  ok("G Begutachtung", "Wissenschaftliches Gutachten: Rollen A und B unabhängig, danach Herausgeber; Revisionsplan mit Quellen-IDs", rv.mode === "scientific" && rv.roles.sort().join() === "A,B" && rv.plan.length === 3 && rv.plan[0].from.join() === "A1,B1", JSON.stringify(rv.plan));
+  const revCalls = state.calls.filter((c) => c.kind === "reviewer"); const cutRole = revCalls[0].role; const revReqs = state.requests.filter((r) => r.kind === "reviewer" && r.role === cutRole);
   ok("A Orchestrierung", "Leere, abgeschnittene Gutachterantwort wird einmal mit verdoppeltem Spielraum wiederholt", revCalls[0].cut && revReqs.length >= 2 && revReqs[1].max_tokens === revReqs[0].max_tokens * 2, revReqs.map((r) => r.max_tokens).join(" → "));
-  ok("G Begutachtung", "Gemeinsamer Manuskripttext wird als Prompt-Cache gesendet und für den zweiten Gutachter gelesen", revReqs.length >= 3 && rv.cost.cacheRead > 0, "cacheRead=" + rv.cost.cacheRead);
+  const rq = state.requests.filter((r) => r.kind === "reviewer")[0];
+  const idleSec = await page.evaluate(() => S.settings.idleTimeoutSec || 900);
+  ok("G Stabilität", "Gutachten: mittlere Denkstufe, 8000 sichtbare + 6000 Denk-Tokens, zusammengefasste Denkanzeige hält den Datenstrom aktiv; Zeitlimit ohne Datenfluss 900 s", rq.effort === "medium" && rq.max_tokens === 14000 && rq.thinking && rq.thinking.display === "summarized" && idleSec === 900, JSON.stringify({ effort: rq.effort, max: rq.max_tokens, thinking: rq.thinking, idleSec }));
   ok("G Begutachtung", "Herausgeber: Widerspruch zwischen Gutachtern bleibt sichtbar, ein Kommentar bewusst nicht übernommen; nur gravierend-eindeutige Punkte vorausgewählt", rv.conflicts === 1 && rv.dnc === 1 && rv.plan[0].sel && !rv.plan[1].sel && !rv.plan[2].sel);
   ok("G Revision", "Ausgewählter Punkt gezielt überarbeitet, nach einer Nachbesserung unabhängig geprüft und erst dann erledigt; Abschnitt nicht länger", rv.plan[0].done && rv.plan[0].rev === "verified" && rv.revs.length >= 1 && rv.revs.every((x) => x.st === "rejected" || x.wa <= x.wb), JSON.stringify(rv.revs));
   const cv = (v) => rv.claims.filter((c) => c.v === v).length;
@@ -203,11 +219,35 @@ const respond = makeResponder(state);
   const sub = state.calls.filter((c) => c.kind === "reviewer").slice(-3);
   const resp2 = await page.evaluate(() => buildResponseDoc());
   ok("G Begutachtung", "Antwortschreiben nennt bewusst nicht übernommene Kommentare mit Begründung des Herausgebers", /Nicht übernommen\. Begründung/.test(resp2));
-  ok("G Begutachtung", "Einreichungsgutachten: drei Rollen; methodische Transparenz bleibt Thema, auch wenn der Arbeitsablauf im Text ausgeblendet ist", sub.map((c) => c.role).join() === "A,B,C" && sub.every((c) => /Methodological transparency is in scope/.test(c.prompt) && !/OUT OF SCOPE/.test(c.prompt)));
+  ok("G Begutachtung", "Einreichungsgutachten: drei Rollen; methodische Transparenz bleibt Thema, auch wenn der Arbeitsablauf im Text ausgeblendet ist", sub.map((c) => c.role).sort().join() === "A,B,C" && sub.every((c) => /Methodological transparency is in scope/.test(c.prompt) && !/OUT OF SCOPE/.test(c.prompt)));
   const gap = await page.evaluate(() => { S.project.mode = "submission"; const c = visibleClaims().find((x) => x.cited); Object.assign(c, { verdict: "unsupported", done: false, human: null, selected: true }); return stageGaps("pruefung"); });
   ok("C Aussagen", "Modus Einreichung: Freigabe gesperrt, solange nicht gestützte Aussagen weder überarbeitet noch bestätigt sind", /Aussagen sind nicht gestützt/.test(gap || ""), gap);
   const appr = await page.evaluate(() => { visibleClaims().filter((c) => NEEDS_WORK.has(c.verdict) && !claimResolved(c)).forEach((c) => setClaimHuman(c, "approved")); return stageGaps("pruefung"); });
   ok("C Aussagen", "Nach deiner Bestätigung der offenen Aussagen ist die Freigabe möglich", appr === null, appr);
+  /* review stability: parallel reviewers, failure of one reviewer, partial answers, single review */
+  const keepPanel = await page.evaluate(() => JSON.stringify(S.review.panel));
+  state.reviewerDelayMs = 900; state.failReviewerRole = "B";
+  await page.evaluate(() => { S.review.panel = null; doReviewPanel("scientific"); }); await page.waitForTimeout(200); await idle();
+  const par = await page.evaluate(() => { const P0 = S.review.panel; return { a: P0.reviewers.A && P0.reviewers.A.issues.length, bFailed: !!(P0.reviewers.B && P0.reviewers.B.failed), direct: !!(P0.editor && P0.editor.direct), plan: P0.editor ? P0.editor.plan.length : -1, task: S.tasks.items[0].status, warn: !!document.querySelector(".note.warn") && /Nur diese Gutachten wiederholen/.test(document.body.textContent) }; });
+  const pr = state.requests.filter((r) => r.kind === "reviewer").slice(-2);
+  ok("G Stabilität", "Gutachter arbeiten parallel (Anfragen überlappen zeitlich)", pr.length === 2 && pr[1].t0 < pr[0].t1 && pr[0].t0 < pr[1].t1, JSON.stringify(pr.map((r) => [r.role, r.t0 % 100000, r.t1 % 100000])));
+  ok("G Stabilität", "Fällt ein Gutachter aus, entsteht trotzdem ein Gutachten: Punkte des anderen gespeichert, Revisionsplan direkt daraus, Aufgabe abgeschlossen, Wiederholen-Schaltfläche sichtbar", par.a === 2 && par.bFailed && par.direct && par.plan === 2 && par.task === "completed" && par.warn, JSON.stringify(par));
+  state.failReviewerRole = null; const nRev = state.calls.filter((c) => c.kind === "reviewer").length;
+  await page.evaluate(() => { const P0 = S.review.panel; doReviewPanel(P0.mode); }); await page.waitForTimeout(200); await idle();
+  const rep2 = await page.evaluate(() => { const P0 = S.review.panel; return { b: P0.reviewers.B && !P0.reviewers.B.failed && P0.reviewers.B.issues.length, direct: !!P0.editor.direct, plan: P0.editor.plan.length }; });
+  const newRev = state.calls.filter((c) => c.kind === "reviewer").slice(nRev);
+  ok("G Stabilität", "Wiederholen ruft nur den ausgefallenen Gutachter erneut auf; danach führt der Herausgeber beide Gutachten zusammen", newRev.length === 1 && newRev[0].role === "B" && rep2.b === 2 && !rep2.direct && rep2.plan === 3, JSON.stringify({ calls: newRev.map((c) => c.role), rep2 }));
+  state.streamErrorReviewerRole = "A";
+  await page.evaluate(() => { S.review.panel = null; doReviewPanel("scientific"); }); await page.waitForTimeout(200); await idle();
+  const pa = await page.evaluate(() => { const P0 = S.review.panel; return { a: P0.reviewers.A && { partial: P0.reviewers.A.partial, n: P0.reviewers.A.issues.length, failed: !!P0.reviewers.A.failed }, b: P0.reviewers.B && P0.reviewers.B.issues.length, plan: P0.editor ? P0.editor.plan.length : -1 }; });
+  ok("G Stabilität", "Bricht die Verbindung während eines Gutachtens ab, werden alle vollständig übertragenen Punkte als „unvollständig“ gespeichert und genutzt", pa.a && pa.a.partial && pa.a.n === 1 && !pa.a.failed && pa.b === 2 && pa.plan > 0, JSON.stringify(pa));
+  state.streamErrorReviewerRole = null; state.reviewerDelayMs = 0;
+  const nSingle = state.calls.filter((c) => c.kind === "reviewer" || c.kind === "editor").length;
+  await page.evaluate(() => { S.review.panel = null; doReviewPanel("single"); }); await page.waitForTimeout(200); await idle();
+  const sg = await page.evaluate(() => { const P0 = S.review.panel; return { mode: P0.mode, roles: Object.keys(P0.reviewers), plan: P0.editor.plan.length, direct: P0.editor.direct, quick: MODES.quick.review }; });
+  const sgCalls = state.calls.filter((c) => c.kind === "reviewer" || c.kind === "editor").slice(nSingle);
+  ok("G Begutachtung", "Einzelgutachten (wie Version 2.2): ein umfassender Gutachter, Revisionsplan ohne zusätzliche Herausgeberanfrage; Standard im Modus Schnell", sg.mode === "single" && sg.roles.join() === "X" && sg.plan === 3 && sg.direct && sgCalls.length === 1 && /You are the only reviewer/.test(sgCalls[0].prompt) && sg.quick === "single", JSON.stringify(sg));
+  await page.evaluate((j) => { S.review.panel = JSON.parse(j); return Store.save(P.part(S.project.id, "review"), S.review); }, keepPanel);
   /* journal, declarations, export package */
   await page.evaluate(() => { S.project.guidelines = "Perspectives: up to 1300 words, abstract 150 words unstructured. Required: conflict of interest, funding, AI use, data availability."; }); await page.evaluate(() => run("Zeitschriftenprofil", journalCore)); await idle();
   const jp = await page.evaluate(() => ({ J: S.project.journalProfile, gaps: (() => { S.stage = "export"; render(); return [...document.querySelectorAll(".panel .row.small")].map((x) => x.textContent).filter((t) => /Erklärungen|Zeitschriftenprofil|Wortgrenze/.test(t)); })() }));
@@ -251,7 +291,10 @@ const respond = makeResponder(state);
   await page.evaluate(() => approveAndContinue("manuskript")); await idle(); a = await drive("pruefung");
   const scp = await page.evaluate(() => ({ rep: S.review.reporting, panel: S.review.panel && S.review.panel.mode, roles: S.review.panel && Object.keys(S.review.panel.reviewers) }));
   ok("E Berichtsstandard", "Scoping Review im Modus Einreichung: PRISMA-ScR-Vorprüfung mit 22 Items; „berichtet“ ohne auffindbare Stelle wird zu „teilweise“", scp.rep && scp.rep.name === "PRISMA-ScR" && scp.rep.items.length === 22 && scp.rep.items[1].status === "partial" && scp.rep.items[2].status === "not reported", JSON.stringify(scp.rep && scp.rep.items.slice(0, 3)));
-  ok("G Begutachtung", "Scoping Review: Einreichungsgutachten mit drei Rollen", scp.panel === "submission" && scp.roles.join() === "A,B,C");
+  ok("G Begutachtung", "Scoping Review: Einreichungsgutachten mit drei Rollen", scp.panel === "submission" && scp.roles.sort().join() === "A,B,C");
+  const scl = await page.evaluate(() => ({ ai: !!S.project.ledger.ai, conflicts: S.project.ledger.findings.filter((f) => (f.conflicts || []).length).length, grade: (S.project.synthesis.grade || []).length }));
+  ok("C Evidenzregister", "Modus Einreichung: KI-Struktur des Evidenzregisters mit Widersprüchen und GRADE je Thema", scl.ai && scl.conflicts >= 1 && scl.grade >= 1, JSON.stringify(scl));
+  ok("F Manuskript", "Modus Einreichung: Schreibprompt enthält die Vertrauenswürdigkeit der Evidenz je Thema (GRADE)", /CERTAINTY OF EVIDENCE PER THEME/.test(scWriteG = state.calls.filter((c) => c.kind === "write").pop().prompt));
   const scWrite = state.calls.filter((c) => c.kind === "write").pop().prompt;
   ok("D Artikeltyp", "Scoping-Logik im Schreibprompt: keine These über die Evidenz hinaus", /Map the extent, range and nature of the evidence/.test(scWrite));
   /* 100+ claims, no cap, checkpoint resume */
@@ -298,6 +341,15 @@ const respond = makeResponder(state);
   const settingsUi = await page.evaluate(() => [...document.querySelectorAll(".panel-h h3")].map((x) => x.textContent));
   ok("J Oberfläche", "Einstellungen: Aufgaben, Modelle und Token-Budgets als aufklappbarer Bereich", settingsUi.includes("Aufgaben, Modelle und Token-Budgets"));
 
+  const lb = await page.evaluate(() => { const p = S.project; const t0 = p.type, d0 = p.describeWorkflow; p.type = "narrative"; p.describeWorkflow = false; const sec = { id: "mx", heading: "Methods", target_words: 200, keys: [] }; const a = promptWrite(p, sec, buildWriteContext(sec)); p.describeWorkflow = true; const b = promptWrite(p, sec, buildWriteContext(sec)); p.type = t0; p.describeWorkflow = d0; return { a: { basis: /LITERATURE BASIS: Summarise how the literature was identified in at most three sentences/.test(a), facts: /PROCESS FACTS/.test(a), dbs: (a.match(/You may name only these databases: ([^;]+);/) || [])[1] }, b: { facts: /PROCESS FACTS/.test(b) } }; });
+  ok("F Arbeitsentwurf", "Methodenabschnitt im Arbeitsentwurf: Literaturbasis in höchstens drei allgemeinen Sätzen statt Prozessprotokoll; mit „Arbeitsablauf beschreiben“ weiterhin das vollständige Protokoll", lb.a.basis && !lb.a.facts && /PubMed/.test(lb.a.dbs || "") && lb.b.facts, JSON.stringify(lb));
+  const stg = await page.evaluate(() => { const keep = JSON.stringify({ sm: S.settings.stageModels, mp: S.settings.modelPreset, mw: S.settings.modelWrite, mf: S.settings.modelFast, mq: S.settings.modelQuick });
+    openSettings(); const rows = document.querySelectorAll("select[id^='sm-']").length; const presets = ["balanced", "quality", "economy"].every((k) => document.getElementById("preset-" + k));
+    applyPreset("quality"); const q = { write: routeModel("write").model, review: routeModel("review").model, screen: routeModel("screen").model, titles: routeModel("titlescreen").model, rev: reviewerModel("A") };
+    applyPreset("balanced"); const b = { write: routeModel("write").model, search: routeModel("strategy").model, extract: routeModel("appraise").model };
+    S.settings.stageModels.search = "claude-opus-5-5"; const own = routeModel("calibrate").model; S.settings.taskCfg = { calibrate: { model: "claude-haiku-5-5" } }; const task = routeModel("calibrate").model; S.settings.taskCfg = {};
+    const k = JSON.parse(keep); Object.assign(S.settings, { stageModels: k.sm, modelPreset: k.mp, modelWrite: k.mw, modelFast: k.mf, modelQuick: k.mq }); render(); return { rows, presets, q, b, own, task }; });
+  ok("J Einstellungen", "Modell je Arbeitsschritt (11 Schritte) mit Voreinstellungen; Voreinstellung, eigene Wahl je Schritt und Einzelaufgabe wirken in dieser Rangfolge auf das Routing", stg.rows === 11 && stg.presets && stg.q.write === "claude-fable-5-2" && stg.q.review === "claude-fable-5-2" && stg.q.rev === "claude-fable-5-2" && stg.q.screen === "claude-sonnet-5-5" && stg.q.titles === "claude-sonnet-5-5" && stg.b.write === "claude-opus-5-5" && stg.b.search === "claude-sonnet-5-5" && stg.b.extract === "claude-sonnet-5-5" && stg.own === "claude-opus-5-5" && stg.task === "claude-haiku-5-5", JSON.stringify(stg));
   const errs = log.filter((l) => /PAGEERROR/.test(l));
   ok("Regression", "Keine JavaScript-Fehler im gesamten Durchlauf", !errs.length, errs.slice(0, 3).join(" || "));
   const bad = results.filter((r) => !r.ok);

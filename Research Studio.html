@@ -486,7 +486,7 @@ const FIXED_OUTLINES = {
 const fixedOutlineOf = (p) => FIXED_OUTLINES[typeInfo(p.type).fixed] || null;
 const secHeadOnly = (sec) => !!(sec && sec.headingOnly);
 const secIsEmpty = (sec) => !secHeadOnly(sec) && !(S.sections[sec.id] && S.sections[sec.id].text);
-const APP_VERSION = "2.3";
+const APP_VERSION = "2.4";
 const TYPE_GROUPS = [["review", "Übersichtsarbeiten und Artikel"], ["format", "Weitere Publikationsformate"], ["chapter", "Kapitel einer Qualifikationsarbeit"]];
 const typeInfo = (type) => TYPES[type] || TYPES.narrative;
 const TYPE_HINTS = {
@@ -1185,12 +1185,12 @@ const keyFor = (model) => cleanKey(modelInfo(model).provider === "openai" ? S.se
 function missingKeys() {
   if (hasKey("anthropic") || hasKey("openai")) return [];
   const s = S.settings; const need = new Set();
-  for (const m of [s.modelWrite, s.modelFast, s.modelQuick, s.modelSecond]) if (m) need.add(PROVIDER_NAME[modelInfo(m).provider]);
+  for (const m of chosenModels()) need.add(PROVIDER_NAME[modelInfo(m).provider]);
   return [...need];
 }
 function keysMissingForChosen() {
   const s = S.settings; const need = new Set();
-  for (const m of [s.modelWrite, s.modelFast, s.modelQuick, s.modelSecond]) if (m && !keyFor(m)) need.add(PROVIDER_NAME[modelInfo(m).provider]);
+  for (const m of chosenModels()) if (!keyFor(m)) need.add(PROVIDER_NAME[modelInfo(m).provider]);
   return [...need];
 }
 function parseJsonLoose(t) {
@@ -1222,8 +1222,8 @@ const TASK_PROFILES = {
   appraise: { de: "Methodische Bewertung", tier: "default", out: 6000, effort: "medium", cache: true },
   ledger: { de: "Evidenzregister strukturieren", tier: "default", out: 6000, effort: "medium", cache: true },
   grade: { de: "Vertrauenswürdigkeit der Evidenz", tier: "complex", out: 4000, effort: "medium" },
-  novelty: { de: "Neuheitsprüfung", tier: "complex", out: 4000, effort: "high" },
-  synthesis: { de: "Synthese und Argumentationsplan", tier: "complex", out: 8000, effort: "high" },
+  novelty: { de: "Neuheitsprüfung", tier: "complex", out: 4000, effort: "medium" },
+  synthesis: { de: "Synthese und Argumentationsplan", tier: "complex", out: 8000, effort: "medium" },
   structure: { de: "Struktur der Vorbildartikel", tier: "default", out: 3000, effort: "low", cache: true },
   modelanalysis: { de: "Vorbildartikel analysieren", tier: "default", out: 3000, effort: "low", cache: true },
   visuals: { de: "Tabellen vorschlagen", tier: "complex", out: 3000, effort: "medium" },
@@ -1232,8 +1232,8 @@ const TASK_PROFILES = {
   condense: { de: "Abschnitt verdichten", tier: "complex", out: 2000, outMax: 6000, effort: "low", scale: true },
   revise: { de: "Gezielte Überarbeitung", tier: "complex", out: 2000, outMax: 5000, effort: "medium", scale: true },
   verify: { de: "Revision prüfen", tier: "default", out: 2000, effort: "low", cache: true },
-  review: { de: "Fachgutachten", tier: "complex", out: 6000, effort: "high" },
-  editor: { de: "Herausgebersynthese", tier: "complex", out: 4000, effort: "medium" },
+  review: { de: "Fachgutachten", tier: "complex", out: 8000, effort: "medium" },
+  editor: { de: "Herausgebersynthese", tier: "complex", out: 4000, effort: "low" },
   claims: { de: "Aussagen gegen Quellen prüfen", tier: "default", out: 4000, effort: "low", cache: true },
   classify: { de: "Aussagen klassifizieren", tier: "quick", out: 3000, effort: "low", cache: true },
   abstract: { de: "Abstract und Titel", tier: "complex", out: 2500, effort: "medium" },
@@ -1246,11 +1246,46 @@ const TASK_PROFILES = {
 const TIER_LABEL = { complex: "Schreiben, Synthese, Gutachten", default: "Screening, Extraktion, Prüfung", quick: "Titel-Vorscreening", second: "Zweitgutachten" };
 /* Single-provider fallback: if only one provider has a key, every task runs on the equivalent model of that provider. */
 const FALLBACK_MODELS = { anthropic: { complex: "claude-opus-5-5", default: "claude-sonnet-5-5", quick: "claude-haiku-5-5" }, openai: { complex: "gpt-6.1-sol", default: "gpt-6.1-terra", quick: "gpt-6-luna" } };
+/* Work stages shown in Einstellungen › Sprachmodelle. Each stage has its own model; presets fill all stages at once.
+   Model classes per provider: top (largest capacity, slowest, most expensive), strong, mid, light (fast and cheap). */
+const STAGES = [
+  { id: "design", de: "Fragestellung und Forschungsdesign", tasks: ["konzept", "findings", "methodcheck", "methodsources", "methodsoutline"], tier: "complex", why: "Wenige Anfragen, die die Richtung des ganzen Projekts bestimmen." },
+  { id: "search", de: "Suchstrategie und Kalibrierung", tasks: ["strategy", "calibrate"], tier: "complex", why: "Suchbegriffe, Synonyme und Thesauruseinträge; ein mittleres Modell genügt meist." },
+  { id: "titles", de: "Titel-Vorscreening", tasks: ["titlescreen"], tier: "quick", why: "Sortiert nur eindeutig unpassende Titel aus; sehr viele, einfache Anfragen." },
+  { id: "screen", de: "Screening der Abstracts", tasks: ["screen"], tier: "default", why: "Viele Anfragen mit klaren Ein- und Ausschlusskriterien." },
+  { id: "extract", de: "Extraktion und methodische Bewertung", tasks: ["extract", "appraise"], tier: "default", why: "Strukturiertes Auslesen von Stichprobe, Design und Befunden je Studie." },
+  { id: "ledger", de: "Evidenzregister, GRADE und Neuheitsprüfung", tasks: ["ledger", "grade", "novelty"], tier: "default", why: "Ordnet Befunde zu Themen und Widersprüchen; mittlere Anforderungen." },
+  { id: "plan", de: "Synthese und Argumentationsplan", tasks: ["synthesis", "visuals", "structure", "modelanalysis"], tier: "complex", why: "Bestimmt Gliederung, Überschriften und Argumentationslinie des Manuskripts." },
+  { id: "write", de: "Manuskript schreiben", tasks: ["write", "expand", "condense", "abstract", "style"], tier: "complex", why: "Die sprachliche und argumentative Qualität des Textes hängt vor allem hiervon ab." },
+  { id: "check", de: "Aussagen- und Quellenprüfung", tasks: ["claims", "classify", "verify", "ask", "journal", "reporting"], tier: "default", why: "Vergleicht Sätze mit Quellen; viele kurze Anfragen." },
+  { id: "review", de: "Gutachten", tasks: ["review"], tier: "complex", why: "Kritische Lektüre des ganzen Manuskripts; braucht ein starkes Modell, aber kein langes Nachdenken." },
+  { id: "revise", de: "Herausgebersynthese und Revision", tasks: ["editor", "revise"], tier: "complex", why: "Setzt die Gutachterpunkte gezielt im Text um." },
+];
+const STAGE_OF = Object.fromEntries(STAGES.flatMap((g) => g.tasks.map((t) => [t, g.id])));
+const CLASS_MODELS = { anthropic: { top: "claude-fable-5-2", strong: "claude-opus-5-5", mid: "claude-sonnet-5-5", light: "claude-haiku-5-5" }, openai: { top: "gpt-6-astra", strong: "gpt-6.1-sol", mid: "gpt-6.1-terra", light: "gpt-6-luna" } };
+const MODEL_PRESETS = {
+  balanced: { de: "Ausgewogen (empfohlen)", desc: "Starke Modelle für Planung, Text und Gutachten, schnelle Modelle für Screening und Prüfung.", map: { design: "strong", search: "mid", titles: "light", screen: "mid", extract: "mid", ledger: "mid", plan: "strong", write: "strong", check: "mid", review: "strong", revise: "strong" } },
+  quality: { de: "Höchste Qualität", desc: "Das größte Modell für Argumentationsplan, Text und Gutachten. Langsamer und etwa doppelt so teuer.", map: { design: "strong", search: "strong", titles: "mid", screen: "mid", extract: "mid", ledger: "strong", plan: "top", write: "top", check: "mid", review: "top", revise: "strong" } },
+  economy: { de: "Schnell und sparsam", desc: "Mittlere und kleine Modelle in allen Schritten. Geeignet für erste Ideen und Probeläufe.", map: { design: "mid", search: "mid", titles: "light", screen: "light", extract: "mid", ledger: "mid", plan: "mid", write: "mid", check: "light", review: "mid", revise: "mid" } },
+};
+const presetProvider = () => hasKey("anthropic") || !hasKey("openai") ? "anthropic" : "openai";
+const presetModel = (preset, stage, pv) => CLASS_MODELS[pv || presetProvider()][MODEL_PRESETS[preset].map[stage]];
+/* Model of a stage: own choice, otherwise the model of its group (keeps settings from earlier versions). */
+function stageModel(stage) { const s = S.settings; const g = STAGES.find((x) => x.id === stage); return ((s.stageModels || {})[stage]) || (g ? modelFor(g.tier) : ""); }
+function applyPreset(preset) {
+  const s = S.settings; const pv = presetProvider(); s.modelPreset = preset; s.stageModels = {};
+  for (const g of STAGES) s.stageModels[g.id] = presetModel(preset, g.id, pv);
+  s.modelWrite = s.stageModels.write; s.modelFast = s.stageModels.screen; s.modelQuick = s.stageModels.titles;
+}
+function chosenModels() {
+  const s = S.settings;
+  return [...new Set([s.modelWrite, s.modelFast, s.modelQuick, s.modelSecond, ...Object.values(s.stageModels || {}), ...Object.values(s.reviewModels || {}), ...Object.values(s.taskCfg || {}).map((c) => c && c.model)].filter(Boolean))];
+}
 const taskCfg = (task) => Object.assign({}, TASK_PROFILES[task] || TASK_PROFILES.other, ((S.settings && S.settings.taskCfg) || {})[task] || {});
 const hasKey = (pv) => !!cleanKey(pv === "openai" ? S.settings.openaiKey : S.settings.apiKey);
 function routeModel(task, tierOverride) {
   const cfg = taskCfg(task); const tier = tierOverride || cfg.tier;
-  const chosen = cfg.model || modelFor(tier);
+  const chosen = cfg.model || (tierOverride ? modelFor(tier) : STAGE_OF[task] ? stageModel(STAGE_OF[task]) : modelFor(tier));
   if (!chosen) return { model: "", tier, fallback: false };
   const pv = modelInfo(chosen).provider;
   if (hasKey(pv)) return { model: chosen, tier, fallback: false };
@@ -1313,7 +1348,7 @@ function salvageJson(text) {
 }
 async function readEvents(res, handle, signal, provider) {
   const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = "";
-  const IDLE_MS = (S.settings && S.settings.idleTimeoutSec ? S.settings.idleTimeoutSec : 240) * 1000;
+  const IDLE_MS = (S.settings && S.settings.idleTimeoutSec ? S.settings.idleTimeoutSec : 900) * 1000;
   const readT = () => new Promise((resolve, reject) => {
     const tm = setTimeout(() => { try { reader.cancel(); } catch { /* already closed */ } reject({ kind: "ai", code: "timeout", provider }); }, IDLE_MS);
     reader.read().then((v) => { clearTimeout(tm); resolve(v); }, (e) => { clearTimeout(tm); reject(e); });
@@ -1339,7 +1374,7 @@ function textEmitter(onText) {
   return (text, delta, final) => { if (!onText) return; const now = Date.now(); if (final || now - lastEmit > 150) { lastEmit = now; onText({ text, delta }); } };
 }
 async function postWithRetry(url, headers, body, signal, provider) {
-  const IDLE_MS = (S.settings && S.settings.idleTimeoutSec ? S.settings.idleTimeoutSec : 240) * 1000;
+  const IDLE_MS = (S.settings && S.settings.idleTimeoutSec ? S.settings.idleTimeoutSec : 900) * 1000;
   for (let attempt = 0; ; attempt++) {
     let res; const ctl = new AbortController(); let timedOut = false;
     const onAbort = () => ctl.abort(); if (signal) signal.addEventListener("abort", onAbort, { once: true });
@@ -1364,14 +1399,17 @@ async function postWithRetry(url, headers, body, signal, provider) {
 async function callAnthropic(model, content, key, { onText, signal, maxTokens, effort, cachePrefix }) {
   const body = { model, max_tokens: maxTokens, stream: true, messages: [{ role: "user", content: cachePrefix ? [{ type: "text", text: cachePrefix, cache_control: { type: "ephemeral" } }, { type: "text", text: content }] : content }] };
   if (effort && supportsEffort(model)) body.output_config = { effort };
+  /* built-in Claude models stream a short summary of their reasoning; this keeps long reasoning visible and the connection active */
+  if (supportsEffort(model) && !modelInfo(model).custom) body.thinking = { type: "adaptive", display: "summarized" };
   const res = await postWithRetry(API_URL, { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true", ...(S.settings.anthropicWorkspace ? { "anthropic-workspace-id": S.settings.anthropicWorkspace } : {}) }, JSON.stringify(body), signal, "anthropic");
   let text = "", stop = "", err = null; const usage = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, reported: false }; const emit = textEmitter(onText);
-  await readEvents(res, (ev) => {
+  try { await readEvents(res, (ev) => {
+    if (ev.type === "content_block_delta" && ev.delta && ev.delta.type === "thinking_delta") { if (S.busy) S.busy.thinking = (S.busy.thinking || 0) + 1; return; }
     if (ev.type === "message_start" && ev.message && ev.message.usage) { const u = ev.message.usage; usage.input = u.input_tokens || 0; usage.cacheWrite = u.cache_creation_input_tokens || 0; usage.cacheRead = u.cache_read_input_tokens || 0; usage.output = u.output_tokens || 0; usage.reported = true; }
     else if (ev.type === "content_block_delta" && ev.delta && ev.delta.type === "text_delta") { text += ev.delta.text; emit(text, ev.delta.text); }
     else if (ev.type === "message_delta") { if (ev.delta && ev.delta.stop_reason) stop = ev.delta.stop_reason; if (ev.usage && ev.usage.output_tokens != null) usage.output = ev.usage.output_tokens; }
     else if (ev.type === "error") err = ev.error || { type: "error", message: "" };
-  }, signal, "anthropic");
+  }, signal, "anthropic"); } catch (e) { if (e && typeof e === "object") e.text = e.text || text; throw e; }
   if (text) emit(text, "", true);
   if (err) throw { kind: "ai", code: err.type === "overloaded_error" ? "http_529" : "stream_error", provider: "anthropic", message: err.message || "", text };
   return { text, stop: stop === "max_tokens" ? "max_tokens" : stop === "refusal" ? "refusal" : stop, usage };
@@ -1439,7 +1477,8 @@ async function ai(prompt, o = {}) {
     if (hit && hit.value !== undefined) { logAI({ tier: route.tier, task, model, provider: info.provider, prompt: full, response: hit.text, usage: { input: 0, output: 0 }, cost: 0, cached: true, ms: 0 }); if (S.curTask) S.curTask.cacheHits = (S.curTask.cacheHits || 0) + 1; return hit.value; }
   }
   const inTok = estTokens(full);
-  let outRes = null; let retries = 0;
+  let outRes = null; let retries = 0; let partialText = "";
+  if (S.busy && !S.busy.waitSince) S.busy.waitSince = Date.now();
   for (let attempt = 0; ; attempt++) {
     const worst = priceOf(model, inTok, cap);
     budgetCheck(p, worst, cfg.de);
@@ -1451,8 +1490,10 @@ async function ai(prompt, o = {}) {
       if (e && e.code === "cancelled") throw e;
       logAI({ tier: route.tier, task, model, provider: info.provider, prompt: full, error: errText(e), ms: Date.now() - t0, maxTokens: cap, effort, fallback: route.fallback ? route.wanted : "" });
       if (e && e.code === "http_400" && /effort|output_config/i.test(e.message || "") && supportsEffort(model)) { (S.noEffort = S.noEffort || new Set()).add(model); retries++; if (retries <= 1) continue; }
+      if (e && e.text && e.text.length > partialText.length) partialText = e.text;
       if (e && (e.code === "timeout" || e.code === "stream_error") && retries < 1 && !(signal && signal.aborted)) { retries++; if (S.busy) { S.busy.detail = "Die Verbindung brach ab. Der Schritt wird einmal wiederholt …"; renderRunbar(); } continue; }
       if (S.curTask) S.curTask.errors = [...(S.curTask.errors || []), { at: nowISO(), msg: errText(e) }].slice(-10);
+      if (o.partialOnFail && json && partialText) { const v = salvageJson(partialText); if (v && typeof v === "object") { logEvent("Unvollständige Antwort (" + cfg.de + ") gespeichert: alle vollständigen Teile übernommen"); return Object.assign(v, { _partial: true }); } }
       throw e;
     }
     S.reserved = Math.max(0, (S.reserved || 0) - worst);
@@ -1472,7 +1513,7 @@ async function ai(prompt, o = {}) {
     let v = parseJsonLoose(res.text); let salvaged = false;
     if (v === undefined) { v = salvageJson(res.text); salvaged = v !== undefined; }
     if (v === undefined) throw { kind: "ai", code: "invalid_json", provider: info.provider, text: res.text, truncated: res.stop === "max_tokens" };
-    if (salvaged) { logEvent("Unvollständige Antwort (" + cfg.de + ") gerettet: vollständige Teile übernommen, fehlende Teile bleiben offen"); }
+    if (salvaged) { logEvent("Unvollständige Antwort (" + cfg.de + ") gerettet: vollständige Teile übernommen, fehlende Teile bleiben offen"); if (v && typeof v === "object" && !Array.isArray(v)) v._partial = true; }
     else if (useCache) cachePut(ck, { value: v, text: res.text, at: nowISO(), model });
     return v;
   }
@@ -2065,7 +2106,7 @@ function styleProfileBlock() {
 const styleBlock = () => ["STYLE RULES (follow strictly):\n" + lines((S.settings && S.settings.styleRules) || DEFAULT_RULES).map((x) => "- " + x).join("\n"), styleProfileBlock()].filter(Boolean).join("\n\n");
 function genreBlock(p) {
   const t = typeInfo(p.type);
-  return [t.write ? "GENRE CONVENTIONS (" + t.de + "):\n" + t.write : "", t.outline ? "TYPICAL STRUCTURE OF THIS FORMAT (orientation only; adapt it to the question and the evidence):\n" + t.outline : ""].filter(Boolean).join("\n");
+  return [t.write ? "GENRE CONVENTIONS (" + t.de + "):\n" + t.write : "", t.outline ? "TYPICAL SEQUENCE OF ARGUMENTATIVE MOVES IN THIS FORMAT (these are functions, not headings; never use these labels as headings):\n" + t.outline : ""].filter(Boolean).join("\n");
 }
 const planDetails = (p) => str(p.methodSpec && p.methodSpec.details).trim();
 function planBlock(p, maxChars = 30000) {
@@ -2190,13 +2231,13 @@ function promptSynthesis(p, included, extra) {
     p.novelty && p.novelty.contribution ? "NOVELTY AUDIT" + (p.novelty.approved ? " (contribution approved by the author)" : " (not yet approved)") + ":\nContribution: " + p.novelty.contribution + (p.novelty.unresolved.length ? "\nUnresolved questions: " + p.novelty.unresolved.map((x) => x.text).join("; ") : "") + (p.novelty.objections.length ? "\nExpected objections: " + p.novelty.objections.join("; ") : "") : "",
     "ARTICLE TYPE REQUIREMENTS: " + typeArgue(p),
     "TASK: Produce an analytic synthesis, an argument plan and a manuscript outline.",
-    "- argument: the plan the whole manuscript serves, in " + langName(p) + ": established (what is known, with keys), problem (the unresolved scientific problem), question, thesis (the central thesis or objective; for reviews without a thesis, the objective), support (supporting evidence, each with keys), counter (contradictory evidence and counterarguments, each with keys), contribution (the original contribution; build on the novelty audit), implications, limitations (and conditions of applicability). Do not let the thesis or the implications go beyond the evidence.",
+    "- argument: the plan the whole manuscript serves, in " + langName(p) + " (limitations concern the evidence and the argument, never the search workflow, the databases or the availability of full texts): established (what is known, with keys), problem (the unresolved scientific problem), question, thesis (the central thesis or objective; for reviews without a thesis, the objective), support (supporting evidence, each with keys), counter (contradictory evidence and counterarguments, each with keys), contribution (the original contribution; build on the novelty audit), implications, limitations (and conditions of applicability). Do not let the thesis or the implications go beyond the evidence.",
     "- terms: the key terms, abbreviations and working definitions the manuscript must use consistently (max 12).",
     "- themes: 3 to 6 analytic themes across studies (not a study-by-study list); each with a 2 to 4 sentence summary in " + langName(p) + " that cites keys like [@R3].",
     "- contradictions: where findings diverge, with plausible methodological explanations.",
     "- gaps: concrete evidence gaps (populations, designs, outcomes, settings).",
     "- research_gap_statement: one argumentative paragraph in " + langName(p) + " that motivates the manuscript, with citations.",
-    "- outline: the sections in order, consistent with the reporting conventions of the article type" + (isCh ? ", limited to this chapter (its sub-sections)" : "") + "; heading in " + langName(p) + ", level 1 or 2, purpose_de (German, one sentence), function (the argumentative function of the section within the argument plan, one sentence in English, distinct from every other section), target_words (summing to about " + total + "), keys (records most relevant to that section). Do not include Abstract or References as sections.",
+    "- outline: the sections in order, consistent with the reporting conventions of the article type. Headings are specific to this manuscript: each names the claim, concept or finding the section develops, so that the sequence of headings alone shows the line of argument (e.g. \"Exclusion criteria as a source of sampling bias\" rather than \"Why this matters now\" or \"Evidence\"). Never use generic template labels; use conventional headings (Introduction, Methods, Results, Discussion, Conclusion) only where the article type or the journal requires them" + (isCh ? ", limited to this chapter (its sub-sections)" : "") + "; heading in " + langName(p) + ", level 1 or 2, purpose_de (German, one sentence), function (the argumentative function of the section within the argument plan, one sentence in English, distinct from every other section), target_words (summing to about " + total + "), keys (records most relevant to that section). Do not include Abstract or References as sections.",
     "- journals: " + (p.journal ? "assess the fit with the target journal and name one alternative" : "two realistic target journals") + " that you are certain exist, each with why_de (German).",
     'Reply with only JSON: {"themes": [{"title": string, "summary": string, "keys": [string]}], "contradictions": [{"text": string, "keys": [string]}], "gaps": [{"text": string, "keys": [string]}], "research_gap_statement": string, "argument": {"established": [{"text": string, "keys": [string]}], "problem": string, "question": string, "thesis": string, "support": [{"text": string, "keys": [string]}], "counter": [{"text": string, "keys": [string]}], "contribution": string, "implications": string, "limitations": string}, "terms": [{"term": string, "abbr": string, "definition": string}], "outline": [{"heading": string, "level": 1|2, "purpose_de": string, "function": string, "target_words": number, "keys": [string]}], "journals": [{"name": string, "why_de": string}], "notes_de": string (German, max 80 words)}',
   ].filter(Boolean).join("\n\n");
@@ -2257,8 +2298,9 @@ function promptWrite(p, sec, ctxExtra) {
     synTxt ? "APPROVED SYNTHESIS:\n" + synTxt : "",
     findingsBlock(p),
     planBlock(p),
-    isMethodsSec ? "PROCESS FACTS (report these accurately in the methods section; do not invent steps, dates, databases or counts):\n" + processFacts(p, true) : "",
-    p.describeWorkflow ? "" : "DRAFT STATUS: This is a working draft that the author revises. Do not mention artificial intelligence, language models or software assistance in the text, and do not present the number of databases searched as a limitation.",
+    isMethodsSec ? (p.describeWorkflow ? "PROCESS FACTS (report these accurately in the methods section; do not invent steps, dates, databases or counts):\n" + processFacts(p, true) : "LITERATURE BASIS: Summarise how the literature was identified in at most three sentences in general academic style. You may name only these databases: " + (searchedDatabases(p).join(", ") || "none") + "; you may name the period of publication and the eligibility focus. Do not report record counts, screening or extraction procedures, software, whether full texts or abstracts were available, or limitations of the search. The author completes this section.") : "",
+    p.describeWorkflow ? "" : "WORKING DRAFT: Do not mention artificial intelligence, the number or choice of databases, that sources were available only as abstracts, or the verification status of passages anywhere in the text, including the limitations. Limitations concern the evidence and the argument.",
+
     visualsBlock(p),
     ctxExtra.chapters ? "EXCERPTS FROM THE AUTHOR'S OWN CHAPTERS:\n" + ctxExtra.chapters : "",
     ctxExtra.written ? "ALREADY WRITTEN SECTIONS, topic sentence of each paragraph (do not repeat their content; connect to them):\n" + ctxExtra.written : "",
@@ -2662,6 +2704,7 @@ function promptTitleScreen(p, recs) {
     'Reply with only JSON: an array with one object per title, in the same order: [{"key": "R1", "keep": true, "reason_de": string (German, max 8 words)}]',
   ].join("\n\n");
 }
+function searchedDatabases(p) { return [...new Set((p.searchRuns || []).filter((r) => !r.error && r.retrieved != null && !r.supplementary).map((r) => r.source.replace(/ \(Import\)$/, "").replace(/^Literaturverwaltung.*$/, "")).filter(Boolean))]; }
 function processFacts(p, forText) {
   const st = p.strategy || {}; const runs = p.searchRuns || []; const c = prismaCounts();
   const nAi = S.records.filter((r) => r.screen && r.screen.ai).length;
@@ -2677,7 +2720,7 @@ function processFacts(p, forText) {
     (st.langs || []).length ? "- Languages: " + st.langs.join(", ") : "",
     "- Records identified: PubMed " + c.pubmed + ", OpenAlex " + c.openalex + ", PubMed similar-articles search " + c.related + ", added manually or from the author's reference manager " + c.manual + "; duplicates removed " + c.dupes + "; records screened " + c.screened + (c.titleExcluded ? " (" + c.titleExcluded + " excluded at title stage)" : "") + "; excluded in total " + c.excluded + "; included " + c.included + (c.unsure ? "; still unclear " + c.unsure : "") + ".",
     forText && !p.describeWorkflow ? "- Screening and data extraction: records were screened by title and abstract against the predefined eligibility criteria, and study data were charted into a predefined form (design, sample, setting, measures, findings, limitations, evidence level, methodological rigour). Describe these steps in neutral, passive wording. Do NOT state who performed them, how many persons were involved, or which software or tools were used; the author adds these details. Do NOT mention artificial intelligence, language models or this workflow anywhere, and do NOT comment on the number of databases searched." :
-    "- Screening: a large language model (" + modelInfo(S.settings.modelFast).name + ", " + vendorOf(S.settings.modelFast) + (c.titleExcluded ? "; titles with " + modelInfo(S.settings.modelQuick).name + ", " + vendorOf(S.settings.modelQuick) : "") + ") applied the predefined eligibility criteria" + (c.titleExcluded ? " first to titles (excluding only clearly irrelevant records) and then to abstracts" : " to titles and abstracts") + " (" + nAi + " records); the author reviewed the screening results before approval and changed " + over + " decisions.",
+    "- Screening: a large language model (" + modelInfo(stageModel("screen")).name + ", " + vendorOf(stageModel("screen")) + (c.titleExcluded ? "; titles with " + modelInfo(stageModel("titles")).name + ", " + vendorOf(stageModel("titles")) : "") + ") applied the predefined eligibility criteria" + (c.titleExcluded ? " first to titles (excluding only clearly irrelevant records) and then to abstracts" : " to titles and abstracts") + " (" + nAi + " records); the author reviewed the screening results before approval and changed " + over + " decisions.",
     forText && !p.describeWorkflow ? "" : "- Data extraction: LLM-assisted charting into a predefined form, including evidence level and a 1 to 5 rating of methodological rigour, from abstracts" + (ft ? " and full texts (" + ft + " of " + inc.length + " studies; passages retrieved by relevance and labelled with page or section)" : "") + "; verbatim supporting passages automatically matched against the source text; entries reviewed by the author.",
     forText && !p.describeWorkflow ? "" : "- Bibliographic metadata of included records verified against PubMed or Crossref" + (imp ? "; " + imp + " records taken from the author's reference manager or entered manually" : "") + ".",
     criteriaBlock(p),
@@ -2787,7 +2830,7 @@ async function readFileDoc(file) {
   return { text: await readFileText(file) };
 }
 function modelsUsedText(de) {
-  const s = S.settings; const ids = [...new Set([s.modelWrite, s.modelFast, s.modelQuick, s.modelSecond].filter(Boolean))];
+  const s = S.settings; const ids = chosenModels();
   const list = ids.map((id) => modelInfo(id).name + " (" + vendorOf(id) + ")");
   return list.length > 1 ? list.slice(0, -1).join(", ") + (de ? " und " : " and ") + list[list.length - 1] : list[0] || "";
 }
@@ -2848,7 +2891,7 @@ function icon(n) {
   s.innerHTML = ICONS[n] || ""; return s;
 }
 function btn(label, onclick, o = {}) {
-  return h("button", { type: "button", class: "btn" + (o.kind ? " " + o.kind : "") + (o.size ? " " + o.size : ""), onclick, disabled: !!o.disabled || (o.run && !!S.busy), title: o.title, "aria-pressed": o.pressed == null ? null : String(!!o.pressed) }, o.icon ? icon(o.icon) : null, label);
+  return h("button", { type: "button", class: "btn" + (o.kind ? " " + o.kind : "") + (o.size ? " " + o.size : ""), onclick, disabled: !!o.disabled || (o.run && !!S.busy), title: o.title, id: o.id, "aria-pressed": o.pressed == null ? null : String(!!o.pressed) }, o.icon ? icon(o.icon) : null, label);
 }
 const chip = (text, kind, o = {}) => h("span", { class: "chip" + (kind ? " " + kind : ""), title: o.title }, o.dot ? h("i", { class: "dot" }) : null, text);
 let fidN = 0;
@@ -2939,12 +2982,13 @@ async function run(label, fn, meta = {}) {
   if (S.busy) return;
   const ctl = new AbortController();
   S.busy = { label, detail: "", progress: null, ctl };
+  const ticker = setInterval(() => { if (S.busy && S.busy.waitSince) renderRunbar(); }, 3000);
   const t = S.project ? { id: "t_" + uid(), projectId: S.project.id, kind: meta.kind || "step", label, stage: S.stage, status: "running", startedAt: nowISO(), deps: meta.deps || [], inputSig: meta.deps ? meta.deps.map((d) => d + ":" + (SIGS[d] ? SIGS[d]() : "")).join(",") : "", cost: 0, calls: 0, tokens: 0, cacheHits: 0, errors: [], resume: RESUME[meta.kind] ? meta.kind : "" } : null;
   if (t) { S.tasks = S.tasks && S.tasks.items ? S.tasks : { items: [] }; S.tasks.items = [t, ...S.tasks.items].slice(0, 200); S.curTask = t; saveTasks(); }
   let wake = null; try { if (navigator.wakeLock) wake = await navigator.wakeLock.request("screen"); } catch { wake = null; }
   render();
   try {
-    await fn({ signal: ctl.signal, update: (detail, progress) => { if (!S.busy) return; S.busy.detail = detail; if (progress != null) S.busy.progress = progress; renderRunbar(); } });
+    await fn({ signal: ctl.signal, update: (detail, progress) => { if (!S.busy) return; S.busy.detail = detail; S.busy.waitSince = Date.now(); S.busy.thinking = 0; if (progress != null) S.busy.progress = progress; renderRunbar(); } });
     if (t) t.status = "completed";
   } catch (e) {
     if (t) { t.status = e && e.code === "cancelled" ? "cancelled" : e && (e.code === "budget_insufficient" || e.code === "budget") ? "paused" : "failed"; if (!(e && e.code === "cancelled")) t.errors = [...t.errors, { at: nowISO(), msg: errText(e) }].slice(-10); }
@@ -2953,7 +2997,7 @@ async function run(label, fn, meta = {}) {
   } finally {
     try { if (wake) wake.release(); } catch { /* already released */ }
     if (t) { t.endedAt = nowISO(); t.outputSig = meta.deps ? meta.deps.map((d) => d + ":" + (SIGS[d] ? SIGS[d]() : "")).join(",") : ""; saveTasks(); }
-    S.curTask = null; S.busy = null; S.streaming = null; render();
+    clearInterval(ticker); S.curTask = null; S.busy = null; S.streaming = null; render();
   }
 }
 function openTasks() { return ((S.tasks && S.tasks.items) || []).filter((t) => ["paused", "failed", "cancelled"].includes(t.status) && t.resume && !t.resumedBy); }
@@ -2983,9 +3027,9 @@ function showCosts() {
 }
 /* ================= Research modes ================= */
 const MODES = {
-  quick: { de: "Schnelle Recherche", desc: "Für explorative Fragen und frühe Konzepte. Verzichtet auf die methodische Einzelbewertung, die KI-Strukturierung des Evidenzregisters und die Prüfung unbelegter Aussagen; die Begutachtung ist entwicklungsorientiert (zwei Gutachterrollen).", cost: "geringer Ressourcenbedarf", review: "developmental", appraisal: false, ledgerAI: false, uncited: false, novelty: false, reporting: false, humanClaims: false },
-  academic: { de: "Wissenschaftliche Arbeit", desc: "Für ein belegtes Manuskript: methodische Bewertung je Studiendesign, strukturiertes Evidenzregister, Neuheitsprüfung, Prüfung aller substanziellen Aussagen und wissenschaftliche Begutachtung.", cost: "mittlerer Ressourcenbedarf", review: "scientific", appraisal: true, ledgerAI: true, uncited: true, novelty: true, reporting: false, humanClaims: false },
-  submission: { de: "Einreichung", desc: "Für die Endfassung: zusätzlich Prüfung gegen den Berichtsstandard und die Anforderungen der Zeitschrift, vollständige Begutachtung mit drei Rollen und deine Bestätigung jeder nicht gestützten Aussage vor der Freigabe.", cost: "höchster Ressourcenbedarf", review: "submission", appraisal: true, ledgerAI: true, uncited: true, novelty: true, reporting: true, humanClaims: true },
+  quick: { de: "Schnelle Recherche", desc: "Für explorative Fragen und frühe Konzepte. Verzichtet auf die methodische Einzelbewertung, die KI-Strukturierung des Evidenzregisters und die Prüfung unbelegter Aussagen; ein umfassendes Einzelgutachten.", cost: "geringer Ressourcenbedarf", review: "single", appraisal: false, ledgerAI: false, grade: false, uncited: false, novelty: false, reporting: false, humanClaims: false },
+  academic: { de: "Wissenschaftliche Arbeit", desc: "Für ein belegtes Manuskript: methodische Bewertung je Studiendesign, Evidenzregister, Neuheitsprüfung, Prüfung aller substanziellen Aussagen und zwei parallele Gutachten mit Herausgebersynthese.", cost: "mittlerer Ressourcenbedarf", review: "scientific", appraisal: true, ledgerAI: false, grade: false, uncited: true, novelty: true, reporting: false, humanClaims: false },
+  submission: { de: "Einreichung", desc: "Für die Endfassung: zusätzlich Themen und Widersprüche im Evidenzregister, GRADE, Prüfung gegen den Berichtsstandard und die Anforderungen der Zeitschrift, drei parallele Gutachten und deine Bestätigung jeder nicht gestützten Aussage vor der Freigabe.", cost: "höchster Ressourcenbedarf", review: "submission", appraisal: true, ledgerAI: true, grade: true, uncited: true, novelty: true, reporting: true, humanClaims: true },
 };
 const modeOf = (p) => MODES[(p && p.mode) || "academic"] || MODES.academic;
 function editMode() {
@@ -3002,7 +3046,7 @@ function renderRunbar() {
   if (!b) { rb.hidden = true; rb.replaceChildren(); return; }
   rb.hidden = false;
   rb.replaceChildren(h("div", { class: "run-in" }, h("div", { class: "spin", "aria-hidden": "true" }),
-    h("div", { style: "min-width:0" }, h("div", { class: "run-t" }, h("span", null, b.label), b.progress == null ? null : h("span", { class: "pct" }, Math.min(100, Math.round(b.progress * 100)) + " %")), h("div", { class: "run-d", role: "status" }, b.detail || AIN() + " denkt nach. Lange Schritte dauern bis zu einigen Minuten."),
+    h("div", { style: "min-width:0" }, h("div", { class: "run-t" }, h("span", null, b.label), b.progress == null ? null : h("span", { class: "pct" }, Math.min(100, Math.round(b.progress * 100)) + " %")), h("div", { class: "run-d", role: "status" }, (b.detail || AIN() + " denkt nach. Lange Schritte dauern bis zu einigen Minuten.") + (b.waitSince ? " · " + Math.round((Date.now() - b.waitSince) / 1000) + " s" + (b.thinking ? ", denkt nach" : "") : "")),
       h("div", { class: "prog" + (b.progress == null ? " indet" : ""), role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": b.progress == null ? null : String(Math.round(b.progress * 100)) }, h("i", { style: "width:" + (b.progress == null ? 35 : Math.max(4, Math.min(100, Math.round(b.progress * 100)))) + "%" }))),
     btn("Stopp", () => b.ctl.abort(), { icon: "stop", size: "sm" })));
 }
@@ -3493,7 +3537,7 @@ async function extractCore({ signal, update }, all) {
     items.push({ r, chunks, passages, basis: ft ? (r.abstract ? "abstract and " : "") + passages.filter((c) => c.id !== "A").length + " retrieved full-text passages" : r.abstract ? "abstract only" : "title only", src: chunks.map((c) => c.text).join("\n") });
   }
   let done = 0; update("0 von " + items.length + " Studien", 0.03);
-  await pool(chunk(items, 3), 2, async (b) => {
+  await pool(chunk(items, 3), 3, async (b) => {
     const res = arr(await ai(promptExtract(p, b), { task: "extract", json: true, signal, noCache: !!all }));
     for (const it of b) {
       const x = res.find((y) => str(y.key).trim() === it.r.key); if (!x) continue;
@@ -4323,7 +4367,7 @@ async function claimsCore({ signal, update }) {
     }
   } else for (const c of pendUncited) { c.verdict = "not_assessed"; c.comment_de = "Im Modus „Schnelle Recherche“ werden Sätze ohne Zitation nicht geprüft."; }
   const chunksOf = claimChunkCache();
-  await pool(chunk(pendCited, 8), 2, async (b) => {
+  await pool(chunk(pendCited, 8), 3, async (b) => {
     const res = await checkClaimBatch(b, chunksOf, signal);
     for (const x of res) { const i = rv.claims.findIndex((c) => c.id === x.id); if (i >= 0) rv.claims[i] = Object.assign(x, { human: rv.claims[i].human || null }); }
     done += b.length; update(done + " von " + total + " offenen Aussagen", done / Math.max(1, total)); await save();
@@ -5300,7 +5344,7 @@ async function appraiseCore({ signal, update }, all, keys) {
     items.push({ r, tool, chunks, passages });
   }
   let done = 0; update("0 von " + items.length + " Studien bewertet", 0.03);
-  await pool(chunk(items, 3), 2, async (b) => {
+  await pool(chunk(items, 3), 3, async (b) => {
     const res = arr(await ai(promptAppraise(p, b), { task: "appraise", json: true, signal, noCache: !!all }));
     for (const it of b) {
       const x = res.find((y) => str(y.key).trim() === it.r.key); if (!x) continue;
@@ -5411,16 +5455,18 @@ function reportingPanel(locked) {
 const REVIEWERS = {
   A: { de: "Gutachter A · Methodik und Evidenz", en: "Reviewer A (methodology and evidence)", focus: (p) => "research design, quality and weighting of the evidence, methodological transparency, statistical interpretation, causal reasoning, limitations and the reporting standard (" + typeInfo(p.type).guide + ")" },
   B: { de: "Gutachter B · Originalität und Theorie", en: "Reviewer B (originality and theory)", focus: () => "originality, validity of the stated research gap, theoretical contribution, conceptual precision, fair treatment of counterarguments and alternative explanations, scientific relevance" },
+  X: { de: "Gutachter · umfassend", en: "Reviewer X (comprehensive senior reviewer)", focus: (p) => "the whole manuscript: fit with the reporting standard (" + typeInfo(p.type).guide + "), logic of the argument, justification of the research gap, originality, overclaiming and causal language, redundancy, coherence between sections, coverage of contradicting evidence, limitations and clarity of language" },
   C: { de: "Gutachter C · Darstellung und Publikationsreife", en: "Reviewer C (narrative and publication quality)", focus: () => "coherence of the argument across sections, readability, redundancy, academic style, the requirements of the article type and the suitability for the target journal" },
 };
 const REVIEW_MODES = {
+  single: { de: "Einzelgutachten (schnell)", roles: ["X"], desc: "Ein umfassendes Gutachten wie in Version 2.2; am schnellsten und günstigsten." },
   developmental: { de: "Entwicklungsgutachten", roles: ["B", "C"], desc: "Konzeptionelle und argumentative Weiterentwicklung (Gutachter B und C)." },
   scientific: { de: "Wissenschaftliches Gutachten", roles: ["A", "B"], desc: "Methodische und evidenzbasierte Bewertung (Gutachter A und B)." },
   submission: { de: "Einreichungsgutachten", roles: ["A", "B", "C"], desc: "Vollständige Endprüfung mit drei Rollen, Berichtstransparenz und Anforderungen der Zeitschrift." },
 };
 const SEV = { critical: ["kritisch", "bad"], major: ["gravierend", "bad"], minor: ["gering", "warn"], optional: ["optional", ""] };
 const sevChip = (s) => { const [l, k] = SEV[s] || SEV.minor; return chip(l, k); };
-function reviewerModel(role) { const s = S.settings; const m = (s.reviewModels || {})[role]; return m || (role === "B" && s.modelSecond ? s.modelSecond : s.modelWrite); }
+function reviewerModel(role) { const s = S.settings; const m = (s.reviewModels || {})[role]; return m || (role === "B" && s.modelSecond ? s.modelSecond : routeModel("review").model || s.modelWrite); }
 function reviewLegend() { return [...allCitedKeys()].map(recByKey).filter(Boolean).map((r) => r.key + " = " + citeLabel(r) + " (" + r.year + "), " + trunc(r.title, 120) + (r.extraction ? " [" + trunc(r.extraction.design, 60) + (r.appraisal && r.appraisal.overall ? "; " + r.appraisal.tool + ": " + r.appraisal.overall : r.extraction.rigour ? ", rigour " + r.extraction.rigour + "/5" : "") + "]" : "")).join("\n"); }
 /* identical for all reviewers, so it is sent as a cached prompt prefix */
 function reviewPrefix(p) {
@@ -5435,11 +5481,11 @@ function reviewPrefix(p) {
 }
 function promptReviewer(p, role, mode) {
   const R = REVIEWERS[role];
-  const scope = mode !== "submission" && !p.describeWorkflow ? "OUT OF SCOPE: The manuscript is a working draft; the author documents the search procedure and the division of labour separately. Do not raise as an issue how many databases were searched, that screening or extraction were supported by software or artificial intelligence, or that a second human reviewer is not described." : mode === "submission" ? "This is the final review before submission. Methodological transparency is in scope: if the manuscript does not report how the search, selection, data extraction or appraisal were done, or who did them, raise it." : "";
+  const scope = mode !== "submission" && !p.describeWorkflow ? "OUT OF SCOPE: The manuscript is a working draft; the author documents the search procedure and the division of labour separately. Do not raise as an issue how many databases were searched, that sources were assessed from abstracts, that screening or extraction were supported by software or artificial intelligence, or that a second human reviewer is not described." : mode === "submission" ? "This is the final review before submission. Methodological transparency is in scope: if the manuscript does not report how the search, selection, data extraction or appraisal were done, or who did them, raise it." : "";
   return [
-    "You are " + R.en + " for " + (p.journal || "a peer-reviewed journal") + ": a senior academic with a high h-index who writes rigorous, direct and specific reviews. Work independently; other reviewers assess other aspects.",
+    "You are " + R.en + " for " + (p.journal || "a peer-reviewed journal") + ": a senior academic with a high h-index who writes rigorous, direct and specific reviews. " + (role === "X" ? "You are the only reviewer: cover every aspect named below and order the issues by their importance for the manuscript." : "Work independently; other reviewers assess other aspects."),
     "YOUR FOCUS: " + R.focus(p) + ". Raise issues only within your focus.",
-    "REVIEW MODE: " + REVIEW_MODES[mode].de + " (" + { developmental: "conceptual and argumentative improvement", scientific: "methodological and evidence-based assessment", submission: "comprehensive final assessment including reporting transparency and journal requirements" }[mode] + ").",
+    "REVIEW MODE: " + REVIEW_MODES[mode].de + " (" + { single: "comprehensive assessment of argument, evidence and presentation in one review", developmental: "conceptual and argumentative improvement", scientific: "methodological and evidence-based assessment", submission: "comprehensive final assessment including reporting transparency and journal requirements" }[mode] + ").",
     scope,
     "Each issue must name the affected section with its exact heading, quote the affected passage verbatim (max 25 words) where one exists, give the scientific or editorial rationale, and a concrete revision that does not lengthen the manuscript (name what can be cut where new content is indispensable). Where a reporting criterion or evidence standard applies, name it in \"criterion\". No generic feedback. severity: \"critical\" (invalidates a central conclusion), \"major\", \"minor\" or \"optional\". \"clear\": true if a competent author could hardly dispute the point, false if it is a matter of judgement. At most 10 issues, most consequential first; each text at most 60 words. Write in German.",
     'Reply with only JSON: {"verdict_de": string (max 120 words), "recommendation": "accept"|"minor revision"|"major revision"|"reject", "issues": [{"severity": "critical"|"major"|"minor"|"optional", "clear": boolean, "section": string, "quote": string, "issue_de": string, "rationale_de": string, "suggestion_de": string, "criterion": string}]}',
@@ -5457,6 +5503,20 @@ function promptEditor(p, P) {
 }
 const normSev = (s) => SEV[s] ? s : s === "major" ? "major" : "minor";
 function doReviewPanel(mode) { run("Begutachtung", (ctx) => reviewPanelCore(ctx, mode), { kind: "review", deps: ["manuscript"] }); }
+function reviewerRecord(role, model, r) {
+  return { at: nowISO(), model, modelName: modelInfo(model).name, verdict_de: str(r.verdict_de), recommendation: str(r.recommendation) || "major revision", partial: !!r._partial,
+    issues: arr(r.issues).slice(0, 12).map((x, n) => ({ id: role + (n + 1), role, severity: normSev(str(x.severity)), clear: typeof x.clear === "boolean" ? x.clear : null, section: str(x.section), quote: str(x.quote), issue_de: str(x.issue_de), rationale_de: str(x.rationale_de), suggestion_de: str(x.suggestion_de), criterion: str(x.criterion) })).filter((x) => x.issue_de) };
+}
+/* plan without editor call: used for a single reviewer, or if the editor call fails */
+function directPlan(P, note) {
+  const ord = { critical: 0, major: 1, minor: 2, optional: 3 };
+  const all = Object.values(P.reviewers).filter((g) => !g.failed).flatMap((g) => g.issues).sort((a, b) => ord[a.severity] - ord[b.severity]);
+  const g0 = Object.values(P.reviewers).find((g) => !g.failed) || {};
+  return { at: nowISO(), model: "", direct: true, summary_de: note || g0.verdict_de || "", recommendation: g0.recommendation || "major revision", conflicts: [], do_not_change: [],
+    plan: all.map((x, n) => ({ id: "E" + (n + 1), from: [x.id], priority: n + 1, severity: x.severity, clear: x.clear, section: x.section, quote: x.quote, issue_de: x.issue_de, suggestion_de: x.suggestion_de, selected: (x.severity === "critical" || x.severity === "major") && x.clear !== false, done: false })) };
+}
+/* Reviewers run in parallel. Every finished review is saved at once; an incomplete answer is kept with all complete points;
+   if one reviewer fails, the review is built from the others, so a review is always produced when at least one succeeds. */
 async function reviewPanelCore({ signal, update }, modeArg) {
   const p = S.project; const rv = S.review; const mode = modeArg || (rv.panel && rv.panel.mode) || modeOf(p).review;
   const roles = REVIEW_MODES[mode].roles; const sig = sigManuscript();
@@ -5464,28 +5524,38 @@ async function reviewPanelCore({ signal, update }, modeArg) {
     if (rv.panel && rv.panel.editor) rv.panelHistory = [Object.assign({}, rv.panel, { archivedAt: nowISO() }), ...(rv.panelHistory || [])].slice(0, 5);
     rv.panel = { mode, at: nowISO(), inputSig: sig, reviewers: {}, editor: null }; rv.autoRounds = 0;
   }
-  const P = rv.panel; const prefix = reviewPrefix(p); let i = 0;
-  for (const role of roles) {
-    i++; if (P.reviewers[role]) continue;
+  const P = rv.panel; const prefix = reviewPrefix(p);
+  const todo = roles.filter((r) => !P.reviewers[r] || P.reviewers[r].failed);
+  if (todo.length) P.editor = null;
+  let done = roles.length - todo.length;
+  const say = () => update((todo.length > 1 ? todo.length + " Gutachter lesen parallel das Manuskript" : REVIEWERS[todo[0]].de + " liest das Manuskript") + " (" + done + " von " + roles.length + " fertig)", done / (roles.length + 1));
+  if (todo.length) say();
+  await Promise.all(todo.map(async (role) => {
     const model = reviewerModel(role);
-    update(REVIEWERS[role].de + " (" + modelInfo(routeModel("review").model && hasKey(modelInfo(model).provider) ? model : routeModel("review").model).name + ") liest das Manuskript …", (i - 1) / (roles.length + 1));
-    const r = await ai(promptReviewer(p, role, mode), { task: "review", json: true, signal, cachePrefix: prefix, model });
-    P.reviewers[role] = { at: nowISO(), model, modelName: modelInfo(model).name, verdict_de: str(r.verdict_de), recommendation: str(r.recommendation) || "major revision",
-      issues: arr(r.issues).slice(0, 12).map((x, n) => ({ id: role + (n + 1), role, severity: normSev(str(x.severity)), clear: typeof x.clear === "boolean" ? x.clear : null, section: str(x.section), quote: str(x.quote), issue_de: str(x.issue_de), rationale_de: str(x.rationale_de), suggestion_de: str(x.suggestion_de), criterion: str(x.criterion) })) };
-    await Store.save(P_REVIEW(), rv);
-    logEvent(REVIEWERS[role].de + ": " + P.reviewers[role].issues.length + " Punkte (" + P.reviewers[role].recommendation + ")");
-  }
+    try { P.reviewers[role] = reviewerRecord(role, model, await ai(prefix + "\n\n" + promptReviewer(p, role, mode), { task: "review", json: true, signal, model, partialOnFail: true })); }
+    catch (e) { if (e && e.code === "cancelled") throw e; P.reviewers[role] = { failed: true, error: errText(e), at: nowISO(), model, modelName: modelInfo(model).name, issues: [] }; }
+    done++; await Store.save(P_REVIEW(), rv); say();
+    const g = P.reviewers[role]; logEvent(REVIEWERS[role].de + ": " + (g.failed ? "fehlgeschlagen (" + g.error + ")" : g.issues.length + " Punkte" + (g.partial ? ", unvollständig gespeichert" : "")));
+  }));
+  const okRoles = roles.filter((r) => P.reviewers[r] && !P.reviewers[r].failed);
+  if (!okRoles.length) throw new Error("Kein Gutachten konnte erstellt werden: " + roles.map((r) => P.reviewers[r].error).join(" · ") + " Starte die Begutachtung erneut oder wähle unter Einstellungen ein anderes Modell für die Gutachten.");
   if (!P.editor) {
-    update("Herausgebersynthese: Kommentare werden zusammengeführt und priorisiert …", roles.length / (roles.length + 1));
-    const r = await ai(promptEditor(p, P), { task: "editor", json: true, signal });
-    const known = new Set(Object.values(P.reviewers).flatMap((x) => x.issues.map((y) => y.id)));
-    const dnc = arr(r.do_not_change).map((d) => ({ ids: arr(d.ids).map(str).filter((x) => known.has(x)), reason_de: str(d.reason_de) }));
-    const blocked = new Set(dnc.flatMap((d) => d.ids));
-    P.editor = { at: nowISO(), model: routeModel("editor").model, summary_de: str(r.summary_de), recommendation: str(r.recommendation) || "major revision",
-      conflicts: arr(r.conflicts).map((c) => ({ ids: arr(c.ids).map(str), description_de: str(c.description_de), recommendation_de: str(c.recommendation_de) })), do_not_change: dnc,
-      plan: arr(r.plan).map((x, n) => { const from = arr(x.from).map(str).filter((y) => known.has(y)); const sv = normSev(str(x.severity)); return { id: "E" + (n + 1), from, priority: Number(x.priority) || n + 1, severity: sv, clear: typeof x.clear === "boolean" ? x.clear : null, section: str(x.section), quote: str(x.quote), issue_de: str(x.issue_de), suggestion_de: str(x.suggestion_de), selected: (sv === "critical" || sv === "major") && x.clear !== false && !from.every((y) => blocked.has(y)), done: false }; }).sort((a, b) => a.priority - b.priority) };
+    if (okRoles.length === 1) P.editor = directPlan(P);
+    else {
+      update("Herausgebersynthese: Kommentare werden zusammengeführt und priorisiert …", roles.length / (roles.length + 1));
+      try {
+        const r = await ai(promptEditor(p, P), { task: "editor", json: true, signal });
+        const known = new Set(Object.values(P.reviewers).flatMap((x) => x.issues.map((y) => y.id)));
+        const dnc = arr(r.do_not_change).map((d) => ({ ids: arr(d.ids).map(str).filter((x) => known.has(x)), reason_de: str(d.reason_de) }));
+        const blocked = new Set(dnc.flatMap((d) => d.ids));
+        P.editor = { at: nowISO(), model: routeModel("editor").model, summary_de: str(r.summary_de), recommendation: str(r.recommendation) || "major revision",
+          conflicts: arr(r.conflicts).map((c) => ({ ids: arr(c.ids).map(str), description_de: str(c.description_de), recommendation_de: str(c.recommendation_de) })), do_not_change: dnc,
+          plan: arr(r.plan).map((x, n) => { const from = arr(x.from).map(str).filter((y) => known.has(y)); const sv = normSev(str(x.severity)); return { id: "E" + (n + 1), from, priority: Number(x.priority) || n + 1, severity: sv, clear: typeof x.clear === "boolean" ? x.clear : null, section: str(x.section), quote: str(x.quote), issue_de: str(x.issue_de), suggestion_de: str(x.suggestion_de), selected: (sv === "critical" || sv === "major") && x.clear !== false && !from.every((y) => blocked.has(y)), done: false }; }).sort((a, b) => a.priority - b.priority) };
+        if (!P.editor.plan.length) P.editor = directPlan(P, "Der Herausgeber hat keinen Plan geliefert; die Punkte der Gutachter sind direkt übernommen.");
+      } catch (e) { if (e && e.code === "cancelled") throw e; P.editor = directPlan(P, "Die Herausgebersynthese ist fehlgeschlagen (" + errText(e) + "). Die Punkte der Gutachter sind direkt übernommen."); }
+    }
     await Store.save(P_REVIEW(), rv);
-    logEvent("Herausgebersynthese: " + P.editor.plan.length + " Revisionspunkte, " + P.editor.conflicts.length + " Zielkonflikte, " + P.editor.do_not_change.length + " bewusst nicht übernommen");
+    logEvent((P.editor.direct ? "Revisionsplan aus den Gutachten" : "Herausgebersynthese") + ": " + P.editor.plan.length + " Revisionspunkte");
   }
   if (mode === "submission" && reportingChecklistFor(p) && !(rv.reporting && rv.reporting.inputSig === sig)) await reportingAuditCore({ signal, update });
 }
@@ -5504,10 +5574,11 @@ function reviewPanelView(locked) {
   return panel("Begutachtung", h("div", { class: "btn-row" },
       sel(mode, Object.entries(REVIEW_MODES).map(([v, m]) => ({ v, l: m.de })), (v) => { S.reviewMode = v; render(); }, { id: "rv-mode" }),
       btn(P0 && !stale && P0.mode === mode && P0.editor ? "Erneut begutachten" : P0 && !P0.editor && P0.mode === mode && !stale ? "Begutachtung fortsetzen" : "Begutachten", () => { if (P0 && P0.editor && !stale && P0.mode === mode) { rv.panel = null; } doReviewPanel(mode); }, { kind: P0 && P0.editor && !stale ? "" : "primary", icon: "spark", run: true, disabled: locked || !hasText, title: est ? "ca. " + fmtUsd(est.cost + (estE ? estE.cost : 0)) : "" })),
-    h("p", { class: "small muted", style: "max-width:76ch" }, REVIEW_MODES[mode].desc + " Die Gutachter arbeiten unabhängig voneinander" + (roles.some((r) => reviewerModel(r) !== reviewerModel(roles[0])) ? " und mit unterschiedlichen Modellen" : "") + "; danach führt ein Herausgeber ihre Kommentare zu einem priorisierten Revisionsplan zusammen. " + (est ? "Geschätzte Kosten " + fmtUsd(est.cost + (estE ? estE.cost : 0)) + "." : "")),
+    h("p", { class: "small muted", style: "max-width:76ch" }, REVIEW_MODES[mode].desc + (roles.length === 1 ? " " + (est ? "Geschätzte Kosten " + fmtUsd(est.cost) + "." : "") : " Die Gutachter arbeiten parallel und unabhängig voneinander" + (roles.some((r) => reviewerModel(r) !== reviewerModel(roles[0])) ? " und mit unterschiedlichen Modellen" : "") + "; danach führt ein Herausgeber ihre Kommentare zu einem priorisierten Revisionsplan zusammen. " + (est ? "Geschätzte Kosten " + fmtUsd(est.cost + (estE ? estE.cost : 0)) + "." : ""))),
     stale ? h("div", { class: "note warn", style: "margin-bottom:10px" }, "Das Manuskript hat sich seit dieser Begutachtung geändert. Die Punkte bleiben nutzbar; für eine aktuelle Einschätzung begutachte erneut.") : null,
     P0 ? h("div", { class: "stack" },
-      h("div", { class: "row small" }, roles.map((r) => chip(REVIEWERS[r].de.split(" · ")[0] + (P0.reviewers[r] ? ": " + P0.reviewers[r].issues.length + " Punkte" : ": offen"), P0.reviewers[r] ? "ok" : "warn", { dot: true })), chip("Herausgeber" + (P0.editor ? ": " + plan.length + " Revisionspunkte" : ": offen"), P0.editor ? "ok" : "warn", { dot: true })),
+      h("div", { class: "row small" }, roles.map((r) => { const g = P0.reviewers[r]; return chip(REVIEWERS[r].de.split(" · ")[0] + (!g ? ": offen" : g.failed ? ": fehlgeschlagen" : ": " + g.issues.length + " Punkte" + (g.partial ? ", unvollständig" : "")), !g || g.partial ? "warn" : g.failed ? "bad" : "ok", { dot: true, title: g && g.error ? g.error : null }); }), roles.length > 1 ? chip(P0.editor && P0.editor.direct ? "ohne Herausgebersynthese" : "Herausgeber" + (P0.editor ? ": " + plan.length + " Revisionspunkte" : ": offen"), P0.editor && !P0.editor.direct ? "ok" : "warn", { dot: true }) : null),
+      roles.some((r) => P0.reviewers[r] && (P0.reviewers[r].failed || P0.reviewers[r].partial)) ? h("div", { class: "note warn small" }, "Mindestens ein Gutachten ist unvollständig oder fehlgeschlagen. Die vorhandenen Punkte sind gespeichert und nutzbar. ", btn("Nur diese Gutachten wiederholen", () => { roles.forEach((r) => { if (P0.reviewers[r] && P0.reviewers[r].partial) P0.reviewers[r].failed = true; }); doReviewPanel(P0.mode); }, { size: "xs", run: true })) : null,
       P0.editor ? h("div", { class: "stack" },
         h("div", { class: "row" }, chip("Empfehlung: " + P0.editor.recommendation, recC[P0.editor.recommendation] || ""), h("span", { class: "small muted" }, fmtDate(P0.editor.at))),
         h("p", { style: "max-width:72ch" }, P0.editor.summary_de),
@@ -5547,7 +5618,7 @@ function modelSel(cur, onchange, id, allowOff) {
     h("optgroup", { label: "OpenAI" }, allModels().filter((m) => m.provider === "openai").map(opt)));
 }
 function cheapestModel(pv) {
-  const s = S.settings; const own = [s.modelQuick, s.modelFast, s.modelWrite, s.modelSecond].filter((m) => m && modelInfo(m).provider === pv);
+  const own = chosenModels().filter((m) => modelInfo(m).provider === pv);
   const list = (own.length ? own.map(modelInfo) : allModels().filter((m) => m.provider === pv)).sort((a, b) => (a.out || 0) - (b.out || 0));
   return list.length ? list[0].id : "";
 }
@@ -5628,7 +5699,7 @@ function renderDrawer() {
 }
 function renderTopbar() {
   const sys = []; const s = S.settings;
-  const used = new Set([s.modelWrite, s.modelFast, s.modelQuick, s.modelSecond].filter(Boolean).map((m) => modelInfo(m).provider));
+  const used = new Set(chosenModels().map((m) => modelInfo(m).provider));
   if (C.ready) {
     for (const pv of ["anthropic", "openai"]) {
       if (!used.has(pv)) continue;
@@ -6077,6 +6148,22 @@ function uploadStyleDocs(files) {
     toast("Stilprofil erstellt. Es ergänzt ab jetzt deine Stilregeln.");
   });
 }
+function stageModelsBlock() {
+  const st = S.settings; const save = () => saveSettingsSoon(300); const pv = presetProvider();
+  const cur = st.modelPreset && MODEL_PRESETS[st.modelPreset] ? st.modelPreset : "";
+  const setStage = (g) => (v) => { st.stageModels = Object.assign({}, st.stageModels); st.stageModels[g.id] = v; st.modelPreset = ""; if (g.id === "write") st.modelWrite = v; if (g.id === "screen") st.modelFast = v; if (g.id === "titles") st.modelQuick = v; save(); render(); };
+  return h("div", { class: "stack" },
+    h("div", { class: "lbl" }, "Modell je Arbeitsschritt"),
+    h("p", { class: "small muted", style: "max-width:76ch" }, "Wähle eine Voreinstellung und passe danach einzelne Schritte an. Größere Modelle schreiben und begutachten genauer, brauchen aber länger und kosten mehr; für Screening und Prüfung genügen schnelle Modelle. Die Empfehlung gilt für " + PROVIDER_NAME[pv] + (pv === "anthropic" ? "" : ", weil nur ein OpenAI-Schlüssel hinterlegt ist") + "."),
+    h("div", { class: "btn-row" }, Object.entries(MODEL_PRESETS).map(([k, pr]) => btn(pr.de, () => { applyPreset(k); save(); render(); toast("Voreinstellung „" + pr.de + "“ übernommen. " + pr.desc); }, { size: "sm", kind: cur === k ? "primary" : "", id: "preset-" + k, title: pr.desc })),
+      cur ? chip("aktiv: " + MODEL_PRESETS[cur].de, "ok", { dot: true }) : chip("eigene Auswahl", "", { dot: true })),
+    h("div", { class: "tbl-wrap" }, h("table", { class: "tbl", style: "min-width:640px" },
+      h("thead", null, h("tr", null, ["Arbeitsschritt", "Modell", "Empfehlung"].map((x) => h("th", null, x)))),
+      h("tbody", null, STAGES.map((g) => { const m = stageModel(g.id); const rec = presetModel("balanced", g.id, pv);
+        return h("tr", null, h("td", null, g.de, h("div", { class: "tiny muted" }, g.why)),
+          h("td", null, modelSel(m, setStage(g), "sm-" + g.id)),
+          h("td", { class: "tiny" }, m === rec ? chip("empfohlen", "ok") : h("span", null, modelInfo(rec).name + " ", btn("übernehmen", () => setStage(g)(rec), { size: "xs", kind: "ghost" })))); })))));
+}
 function tasksPanel() {
   const st = S.settings; st.taskCfg = st.taskCfg || {}; const save = () => saveSettingsSoon(300);
   const row = ([k, prof]) => { const c = st.taskCfg[k] || (st.taskCfg[k] = {}); const r = routeModel(k);
@@ -6085,14 +6172,14 @@ function tasksPanel() {
       h("td", null, inp(c.out || prof.out, (v) => { const n = Math.max(500, Math.min(32000, Number(v) || prof.out)); if (n === prof.out) delete c.out; else c.out = n; save(); }, { id: "tc-o-" + k, type: "number", min: 500, step: 500 })),
       h("td", null, sel(c.effort || prof.effort, [{ v: "low", l: "niedrig" }, { v: "medium", l: "mittel" }, { v: "high", l: "hoch" }], (v) => { if (v === prof.effort) delete c.effort; else c.effort = v; save(); }, { id: "tc-e-" + k })),
       h("td", { class: "tiny muted" }, modelInfo(r.model).name + (r.fallback ? " (Ersatz)" : ""))); };
-  return panel("Aufgaben, Modelle und Token-Budgets", null, h("details", { class: "adv" }, h("summary", null, "Erweitert: Modell und Budget je Aufgabe festlegen"),
+  return panel("Aufgaben, Modelle und Token-Budgets", null, h("details", { class: "adv" }, h("summary", null, "Erweitert: Modell, Ausgabebudget und Denkstufe je Einzelaufgabe"),
     h("div", { class: "stack", style: "margin-top:12px" },
-      h("p", { class: "small muted", style: "max-width:76ch" }, "Jede Aufgabe hat ein eigenes Ausgabebudget (sichtbarer Text) und eine Denkstufe. Die Denkstufe bestimmt, wie viel zusätzlichen Spielraum die App für das Nachdenken des Modells reserviert (niedrig " + EFFORT_ALLOWANCE.low + ", mittel " + EFFORT_ALLOWANCE.medium + ", hoch " + EFFORT_ALLOWANCE.high + " Tokens) und wird bei Claude-Modellen als Aufwandsstufe übermittelt. „aus“ in der Modellspalte heißt: das Modell der Aufgabengruppe oben. Fehlt der Schlüssel eines Anbieters, nutzt die App das entsprechende Modell des anderen Anbieters."),
+      h("p", { class: "small muted", style: "max-width:76ch" }, "Jede Aufgabe hat ein eigenes Ausgabebudget (sichtbarer Text) und eine Denkstufe. Die Denkstufe bestimmt, wie viel zusätzlichen Spielraum die App für das Nachdenken des Modells reserviert (niedrig " + EFFORT_ALLOWANCE.low + ", mittel " + EFFORT_ALLOWANCE.medium + ", hoch " + EFFORT_ALLOWANCE.high + " Tokens) und wird bei Claude-Modellen als Aufwandsstufe übermittelt. „aus“ in der Modellspalte heißt: das Modell des Arbeitsschritts unter „Sprachmodelle“. Fehlt der Schlüssel eines Anbieters, nutzt die App das entsprechende Modell des anderen Anbieters."),
       h("div", { class: "tbl-wrap" }, h("table", { class: "tbl", style: "min-width:760px" }, h("thead", null, h("tr", null, ["Aufgabe", "Modell", "Ausgabe-Tokens", "Denkstufe", "Aktiv"].map((x) => h("th", null, x)))), h("tbody", null, Object.entries(TASK_PROFILES).filter(([k]) => k !== "other").map(row)))),
       h("div", { class: "btn-row" }, btn("Standardwerte wiederherstellen", () => { st.taskCfg = {}; save(); render(); }, { size: "sm", kind: "ghost" }),
         h("label", { class: "check small" }, h("input", { type: "checkbox", checked: st.useCache !== false, onchange: (e) => { st.useCache = e.target.checked; save(); } }), "Ergebnisse gleicher Anfragen wiederverwenden (Screening, Extraktion, Prüfungen; spart Kosten)")),
       h("div", { class: "grid3" }, ["A", "B", "C"].map((r) => field(REVIEWERS[r].de, modelSel((st.reviewModels || {})[r] || "", (v) => { st.reviewModels = Object.assign({}, st.reviewModels); if (v) st.reviewModels[r] = v; else delete st.reviewModels[r]; save(); render(); }, "rm-" + r, true), "aus: " + modelInfo(reviewerModel(r)).name))),
-      field("Zeitlimit ohne Datenfluss (Sekunden)", inp(st.idleTimeoutSec || 240, (v) => { st.idleTimeoutSec = Math.max(60, Math.min(900, Number(v) || 240)); save(); }, { id: "set-idle", type: "number", min: 60, max: 900, step: 30 }), "Danach bricht die App eine Anfrage ab und wiederholt sie einmal."))));
+      field("Zeitlimit ohne Datenfluss (Sekunden)", inp(st.idleTimeoutSec || 900, (v) => { st.idleTimeoutSec = Math.max(120, Math.min(1800, Number(v) || 900)); save(); }, { id: "set-idle", type: "number", min: 120, max: 1800, step: 60 }), "Danach bricht die App eine Anfrage ab und wiederholt sie einmal."))));
 }
 function writingPanel() {
   const st = S.settings; const save = () => saveSettingsSoon(300); const cp = clarityParams();
@@ -6145,7 +6232,7 @@ function viewSettings() {
   const fileIn = h("input", { type: "file", accept: ".json", id: "imp-file", hidden: true, onchange: (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importBackup(f); } });
   const u = st.usage || {}; const R = S.conn || {};
   const miss = keysMissingForChosen();
-  const unknownM = [...new Set([st.modelWrite, st.modelFast, st.modelQuick, st.modelSecond].filter((m) => m && modelInfo(m).unknown))];
+  const unknownM = chosenModels().filter((m) => modelInfo(m).unknown);
   const keyIn = (id, val, ph, set, pv) => {
     const warn = h("div", { class: "small", style: "color:var(--bad)" }, keyProblem(pv, val));
     const el = h("input", { type: "password", id, value: val || "", placeholder: ph, autocomplete: "off", spellcheck: "false", oninput: (e) => { const v = cleanKey(e.target.value); set(v); warn.textContent = keyProblem(pv, v); save(); renderTopbar(); } });
@@ -6162,11 +6249,9 @@ function viewSettings() {
       h("div", { class: "grid2" },
         field("Claude-API-Schlüssel (Anthropic)", keyIn("set-key", st.apiKey, "sk-ant-…", (v) => { st.apiKey = v; }, "anthropic"), h("a", { href: "https://platform.claude.com/settings/keys", target: "_blank", rel: "noopener" }, "Schlüssel in der Claude Console erstellen")),
         field("OpenAI-API-Schlüssel", keyIn("set-okey", st.openaiKey, "sk-…", (v) => { st.openaiKey = v; }, "openai"), h("a", { href: "https://platform.openai.com/api-keys", target: "_blank", rel: "noopener" }, "Schlüssel auf der OpenAI Platform erstellen"))),
+      stageModelsBlock(),
       h("div", { class: "grid2" },
-        field("Schreiben, Synthese, Gutachten", modelSel(st.modelWrite, setM("modelWrite"), "set-mw"), "Die anspruchsvollsten Schritte; hier lohnt das stärkste Modell."),
-        field("Screening, Extraktion, Quellenprüfung, Belegsuche", modelSel(st.modelFast, setM("modelFast"), "set-mf"), "Viele Anfragen mit klaren Kriterien."),
-        field("Titel-Vorscreening", modelSel(st.modelQuick, setM("modelQuick"), "set-mq"), "Sortiert nur eindeutig unpassende Titel aus."),
-        field("Zweitgutachten (optional)", modelSel(st.modelSecond, setM("modelSecond"), "set-m2", true), "Ein zweites, unabhängiges Gutachten. Am aussagekräftigsten mit einem Modell des anderen Anbieters.")),
+        field("Zweitgutachten (optional)", modelSel(st.modelSecond, setM("modelSecond"), "set-m2", true), "Gutachter B arbeitet mit diesem Modell. Am aussagekräftigsten mit einem Modell des anderen Anbieters.")),
       h("div", { class: "grid2" },
         field("Budget pro neuem Projekt (USD)", inp(st.budget, (v) => { st.budget = Math.max(0, Number(v) || 0); save(); }, { id: "set-budget", type: "number", min: 0, step: 1 }), "Die App hält an, wenn ein Projekt sein Budget erreicht. 0 bedeutet ohne Grenze."),
         h("div", { class: "field" }, h("div", { class: "lbl" }, "Bisherige Nutzung insgesamt"), h("div", { class: "mono", style: "padding:8px 0" }, fmtUsd(u.cost) + " · " + (u.calls || 0) + " Anfragen"))),
@@ -6205,7 +6290,7 @@ async function testCore({ signal, update }) {
   await t("Europe PMC", async () => "Erreichbar, " + (await epmcCount("TITLE:depression AND SRC:MED", { signal })).toLocaleString("de-DE") + " Treffer für eine Testsuche. Liefert Volltexte und ersetzt PubMed, falls nötig.");
   await t("OpenAlex", async () => { const j = await http("OpenAlex", OPENALEX + "?" + new URLSearchParams({ search: "depression", "per-page": "1", select: "id" }).toString(), { signal }); return ((j.meta && j.meta.count) || 0).toLocaleString("de-DE") + " Treffer für eine Testsuche."; });
   await t("Crossref", async () => { await http("Crossref", CROSSREF + "?rows=0&query.bibliographic=depression", { signal }); return "Erreichbar."; });
-  const s = S.settings; const used = new Set([s.modelWrite, s.modelFast, s.modelQuick, s.modelSecond].filter(Boolean).map((m) => modelInfo(m).provider));
+  const s = S.settings; const used = new Set(chosenModels().map((m) => modelInfo(m).provider));
   if (used.has("anthropic") || s.apiKey) await t("Claude-API", () => testProvider("anthropic", signal));
   if (used.has("openai") || s.openaiKey) await t("OpenAI-API", () => testProvider("openai", signal));
   const bad = Object.entries(R).filter(([, x]) => !x.ok).map(([n]) => n);
@@ -6288,7 +6373,7 @@ function autoStep(s) {
       return null;
     case "synthese":
       if (modeOf(p).novelty && (!p.novelty || noveltyStale(p)) && inc.some((r) => r.extraction) && !(p.synthesis && p.stages.synthese === "approved")) return { title: "Neuheit des Beitrags prüfen", text: AIN() + " vergleicht den geplanten Beitrag mit der gefundenen Literatur: nächstliegende Arbeiten, gesichertes Wissen, offene Fragen, Redundanzrisiko und erwartbare Einwände. Du bestätigst den Beitrag bei der Freigabe.", exec: noveltyCore, est: estimateJob("novelty", 1, 16000) };
-      if (p.synthesis && (p.outline || []).length && modeOf(p).appraisal && !(p.synthesis.grade || []).length && (p.synthesis.themes || []).length) return { title: "Vertrauenswürdigkeit der Evidenz einschätzen", text: AIN() + " schätzt je Thema die Vertrauenswürdigkeit der Evidenz nach GRADE vorläufig ein.", exec: gradeCore, est: estimateJob("grade", 1, 10000) };
+      if (p.synthesis && (p.outline || []).length && modeOf(p).grade && !(p.synthesis.grade || []).length && (p.synthesis.themes || []).length) return { title: "Vertrauenswürdigkeit der Evidenz einschätzen", text: AIN() + " schätzt je Thema die Vertrauenswürdigkeit der Evidenz nach GRADE vorläufig ein.", exec: gradeCore, est: estimateJob("grade", 1, 10000) };
       return p.synthesis && (p.outline || []).length ? null : inc.some((r) => r.extraction) ? { title: "Synthese und Gliederung erstellen", text: AIN() + " verdichtet die Studien zu Themen, Widersprüchen und Lücken und schlägt eine Gliederung mit Wortzielen vor. Deine Vorgaben aus den Autorenrichtlinien fließen ein.", exec: synthesisCore } : null;
     case "manuskript": {
       if (p.type === "ch_methods" && !(p.outline || []).length) return { title: "Gliederung vorschlagen", text: AIN() + " schlägt die Gliederung deines Methodenkapitels nach dem passenden Berichtsstandard vor.", exec: methodsOutlineCore };
@@ -6568,7 +6653,11 @@ function selfTestPanel() {
 async function boot() {
   render();
   await initCaps();
-  try { const st = await Store.get(P.settings()); if (st) S.settings = Object.assign({}, DEFAULT_SETTINGS, st); } catch {}
+  let fresh = true;
+  try { const st = await Store.get(P.settings()); if (st) { S.settings = Object.assign({}, DEFAULT_SETTINGS, st); fresh = false; } } catch {}
+  if (fresh && !S.settings.stageModels) applyPreset("balanced");
+  /* v2.4: the short v2.3 limit (240 s) cut off long reviews; raise stored values below 600 s to the new default */
+  if (S.settings.idleTimeoutSec && S.settings.idleTimeoutSec < 600) delete S.settings.idleTimeoutSec;
   if (!Array.isArray(S.settings.customModels)) S.settings.customModels = [];
   applyTheme();
   await loadProjects();

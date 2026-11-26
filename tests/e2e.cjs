@@ -1,0 +1,309 @@
+/* Research Studio v2.3 test suite. Runs the real application in Chromium. Language models and literature services are
+   replaced by the MOCK layer in mocks.cjs, and PubMed by test fixtures injected into the page. All results are mock
+   results: they verify the application's logic, safeguards and data flow, never the scientific quality of real model output.
+   Run: cd tests && npm install && node e2e.cjs   (results in tests/out/) */
+const { chromium } = require("playwright");
+const fs = require("fs"); const path = require("path"); const JSZip = require("jszip");
+const { Q, records: FIX } = require("./fixtures.cjs");
+const { makeResponder, sse, sseOpenAI, literatureRoute, wc } = require("./mocks.cjs");
+const APP = "file://" + encodeURI(path.resolve(__dirname, "..", "Research Studio.html"));
+const OUT = path.join(__dirname, "out"); fs.mkdirSync(path.join(OUT, "shots"), { recursive: true });
+const results = []; const metrics = {};
+const ok = (group, name, cond, detail) => { results.push({ group, name, ok: !!cond, detail: detail == null ? "" : String(detail) }); console.log((cond ? "PASS " : "FAIL ") + "[" + group + "] " + name + (detail ? "  [" + String(detail).slice(0, 300) + "]" : "")); };
+const state = { calls: [], requests: [], lit: [], cacheSeen: new Set(), question: Q };
+const respond = makeResponder(state);
+
+(async () => {
+  const browser = await chromium.launch();
+  const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, acceptDownloads: true });
+  const page = await ctx.newPage(); const log = [];
+  page.on("pageerror", (e) => log.push("PAGEERROR " + e.message + " " + String(e.stack || "").split("\n").slice(0, 3).join(" | ")));
+  page.on("console", (m) => { if (m.type() === "error") log.push("CONSOLE " + m.text()); });
+  const lit = literatureRoute(state);
+  await page.route("**/*", async (route) => {
+    const url = route.request().url();
+    if (url.startsWith("file:")) return route.continue();
+    if (/jszip\.min\.js/.test(url)) return route.fulfill({ contentType: "application/javascript", body: fs.readFileSync(path.join(__dirname, "node_modules/jszip/dist/jszip.min.js")) });
+    if (/pdf\.worker\.min\.js/.test(url)) return route.fulfill({ contentType: "application/javascript", body: fs.readFileSync(path.join(__dirname, "node_modules/pdfjs-dist/build/pdf.worker.min.js")) });
+    if (/pdf\.min\.js/.test(url)) return route.fulfill({ contentType: "application/javascript", body: fs.readFileSync(path.join(__dirname, "node_modules/pdfjs-dist/build/pdf.min.js")) });
+    if (/fonts\.(googleapis|gstatic)\.com/.test(url)) return route.fulfill({ status: 200, contentType: "text/css", body: "" });
+    if (/api\.anthropic\.com\/v1\/messages/.test(url)) {
+      const body = JSON.parse(route.request().postData()); const content = body.messages[0].content;
+      const prompt = typeof content === "string" ? content : content.map((b) => b.text).join("\n\n");
+      const cacheBlock = Array.isArray(content) ? content.find((b) => b.cache_control) : null;
+      state.requests.push({ provider: "anthropic", model: body.model, max_tokens: body.max_tokens, effort: body.output_config && body.output_config.effort, cached: !!cacheBlock, len: prompt.length });
+      if (state.delayMs) { await new Promise((r) => setTimeout(r, state.delayMs)); }
+      if (state.rejectEffortFor && body.model === state.rejectEffortFor && body.output_config) return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: { type: "invalid_request_error", message: "output_config.effort: Extra inputs are not permitted" } }) }).catch(() => {});
+      const txt = respond(prompt); const last = state.calls[state.calls.length - 1];
+      if (last.kind === "reviewer" && state.cutFirstReviewer) { state.cutFirstReviewer = false; last.cut = true; return route.fulfill({ status: 200, contentType: "text/event-stream", body: sse("", "max_tokens") }).catch(() => {}); }
+      let usage = { input_tokens: Math.ceil(prompt.length / 4) };
+      if (cacheBlock) { const k = cacheBlock.text.length + ":" + cacheBlock.text.slice(0, 200); const n = Math.ceil(cacheBlock.text.length / 4); usage = { input_tokens: Math.ceil((prompt.length - cacheBlock.text.length) / 4), [state.cacheSeen.has(k) ? "cache_read_input_tokens" : "cache_creation_input_tokens"]: n }; state.cacheSeen.add(k); }
+      if (last.kind === "claims" && state.abortClaimsAfter) { state.claimsSeen = (state.claimsSeen || 0) + 1; if (state.claimsSeen > state.abortClaimsAfter) { state.abortClaimsAfter = 0; await page.evaluate(() => { if (S.busy) S.busy.ctl.abort(); }); return route.abort().catch(() => {}); } }
+      if (last.kind === "write" && state.holdWrites) { await new Promise((r) => setTimeout(r, 6000)); return route.abort().catch(() => {}); }
+      if (last.kind === "write" && state.reloadAfterWrites != null) { state.writesSeen = (state.writesSeen || 0) + 1; if (state.writesSeen === state.reloadAfterWrites) { state.reloadAfterWrites = null; state.holdWrites = true; setTimeout(() => page.reload().then(() => { state.holdWrites = false; }).catch(() => {}), 700); } }
+      return route.fulfill({ status: 200, contentType: "text/event-stream", body: sse(txt, "end_turn", usage) }).catch(() => {});
+    }
+    if (/api\.openai\.com\/v1\/responses/.test(url)) {
+      const body = JSON.parse(route.request().postData()); state.requests.push({ provider: "openai", model: body.model, max_tokens: body.max_output_tokens, len: String(body.input).length });
+      return route.fulfill({ status: 200, contentType: "text/event-stream", body: sseOpenAI(respond(String(body.input))) });
+    }
+    return lit(route, url);
+  });
+  const installMocks = () => page.evaluate((fix) => {
+      /* PubMed is replaced by fixtures at the function level (the HTTP parsing of PubMed is unchanged from earlier versions and covered by the live self-test in the app) */
+      window.__FIX = fix.map((r) => { const o = Object.assign({}, r); delete o._design; delete o._level; return o; });
+      window.pubmedCount = async () => ({ count: __FIX.length, via: "PubMed (NCBI)", notFound: [] });
+      window.pubmedRetrieve = async () => ({ count: __FIX.length, ids: __FIX.map((r) => r.pmid) });
+      window.pubmedMeta = async (ids) => __FIX.filter((r) => ids.includes(r.pmid)).map((r) => JSON.parse(JSON.stringify(r)));
+      S.settings.apiKey = "sk-ant-test-0123456789012345678901234567890123456789"; S.settings.contactEmail = "tests@example.org"; S.settings.budget = 15; saveSettingsSoon(0);
+    }, FIX);
+  const boot = async () => { await page.goto(APP); await page.waitForFunction(() => typeof S !== "undefined" && C.ready && !S.loadingProjects); await installMocks(); };
+  await boot();
+  const idle = () => page.waitForFunction(() => !S.busy, null, { timeout: 120000 });
+  const shot = (n, full) => page.screenshot({ path: path.join(OUT, "shots", n + ".png"), fullPage: !!full });
+  const clearToasts = () => page.evaluate(() => document.querySelector("#toasts").replaceChildren());
+  const drive = async (stopAt) => {
+    for (let i = 0; i < 40; i++) {
+      const a = await page.evaluate(() => { const a = nextAction(); return a ? { kind: a.kind, stage: a.stage, title: a.title } : null; });
+      if (!a || a.kind === "done" || a.kind === "manual" || a.kind === "blocked") return a;
+      if (a.kind === "approve") { if (a.stage === stopAt) return a; await page.evaluate((s) => approveAndContinue(s), a.stage); }
+      else await page.evaluate(() => autopilot());
+      await idle();
+    }
+    return null;
+  };
+  const newProject = (o) => page.evaluate(async (o) => { S.view = "home"; S.project = null; S.np = Object.assign(defaultNp(), o); await createProject(); return S.project.id; }, o);
+
+  /* ===================== 0. Baseline and regression ===================== */
+  const st = await page.evaluate(() => selfTestOffline());
+  ok("Regression", "Offline-Selbsttest der App (" + st.length + " Prüfungen)", st.every((x) => x.ok), st.filter((x) => !x.ok).map((x) => x.name).join(", "));
+  const legacy = await page.evaluate(async () => {
+    const id = "p_legacy22";
+    const p = { id, title: "Projekt aus Version 2.2", type: "scoping", question: "Alte Frage?", lang: "de", journal: "", guidelines: "", words: 6000, pages: 4, absWords: 250, createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-02T10:00:00.000Z",
+      stages: { konzept: "approved", suche: "approved", screening: "approved", extraktion: "approved", synthese: "approved", manuskript: "approved" }, nextKey: 2, dupesRemoved: 0, searchRuns: [{ at: "2026-11-01T10:00:00.000Z", source: "PubMed", query: "x", total: 1, retrieved: 1, added: 1 }], outline: [{ id: "s_old1", heading: "Einleitung", level: 1, purpose_de: "", target_words: 600, keys: ["R1"] }],
+      ms: { title: "", abstract: "Alt.", keywords: "" }, konzept: { refined_question: "Alte Frage?", framework: "PCC", elements: [], objectives: [], inclusion: ["x"], exclusion: [], notes_de: "" }, synthesis: { themes: [{ title: "T", summary: "S [@R1].", keys: ["R1"] }], contradictions: [], gaps: [], research_gap_statement: "", journals: [], notes_de: "" }, keyFindings: [],
+      modelArticles: { items: [], structure: null, summary: "" }, strategy: { blocks: [{ name: "A", terms: ['"x"[tiab]'] }], date_from: "", date_to: "", rationale_de: "", useOpenalex: true, openalexMax: 200, humans: true, langs: ["english"], maxRecords: 100, autoCalibrate: true, calibration: [] }, checkpoints: "key", budget: 15, usage: { input: 0, output: 0, cost: 0.4, calls: 3 }, methodSpec: null, visuals: [], autoRevise: false, describeWorkflow: false };
+    await Store.save(P.project(id), p);
+    await Store.save(P.record(id, "R1"), { key: "R1", title: "Alte Studie.", year: "2020", journal: "Der Nervenarzt", authors: [{ last: "Böhm", fore: "Julia", initials: "" }], abstract: "Ein alter Befund steht hier.", verified: "pubmed", sources: ["PubMed"], origin: "PubMed", screen: { decision: "include" }, extraction: { design: "x", evidence_level: "cross", rigour: 3, main_findings: "Ein alter Befund" }, evidence: [{ claim: "c", quote: "Ein alter Befund steht hier", vstatus: "exact", passage: "A", location: "Abstract" }], prepAt: "2026-11-01T10:00:00.000Z" });
+    await Store.save(P.section(id, "s_old1"), { text: "Ein alter Absatz mit Beleg [@R1].", updatedAt: "2026-11-02T10:00:00.000Z", note: "KI-Entwurf", history: [{ at: "2026-11-01T10:00:00.000Z", text: "Ältere Fassung [@R1].", note: "vor Überarbeitung" }] });
+    await Store.save(P.part(id, "review"), { gutachten: { verdict_de: "Alt.", recommendation: "minor revision", at: "2026-11-02T10:00:00.000Z", issues: [{ id: "g0", severity: "major", section: "Einleitung", issue_de: "Alt", suggestion_de: "", quote: "", selected: true, done: true }] }, claims: [{ id: "c1", sid: "s_old1", sentence: "Ein alter Absatz mit Beleg [@R1].", keys: ["R1"], verdict: "supported", key: "R1", passage: "", selected: false, done: false }] });
+    await loadProjects(); await openProject(id); const P2 = S.project; const out = { err: [] };
+    for (const s of stagesFor("scoping")) { try { S.stage = s; render(); } catch (e) { out.err.push(s + ": " + e.message); } }
+    out.stages = Object.assign({}, P2.stages); out.ledger = (P2.ledger && P2.ledger.findings || []).length; out.mode = P2.mode; out.schema = P2.schemaVersion; out.text = S.sections.s_old1.text; out.legacyReview = !!S.review.gutachten; out.firstOpen = firstOpenStage();
+    try { const b = await buildDocx({}); out.docx = b.size; } catch (e) { out.err.push("docx " + e.message); }
+    return out;
+  });
+  ok("Regression", "Projekt aus Version 2.2 öffnet: Freigaben, Texte, altes Gutachten erhalten; Evidenzregister aus vorhandener Extraktion aufgebaut", !legacy.err.length && legacy.stages.manuskript === "approved" && legacy.stages.evidenz === "approved" && legacy.ledger === 2 && legacy.mode === "academic" && legacy.schema === 3 && legacy.legacyReview && legacy.docx > 3000 && legacy.firstOpen === "pruefung", JSON.stringify(legacy));
+  await page.evaluate(() => { S.stage = "pruefung"; render(); }); await shot("00-legacy-pruefung", true);
+
+  /* ===================== A. Workflow orchestration, routing, budget ===================== */
+  const pidA = await newProject({ type: "narrative", question: "Testfrage A", words: 1500 });
+  await page.evaluate(() => { S.records = __FIX.slice(0, 3).map((r, i) => Object.assign(JSON.parse(JSON.stringify(r)), { key: "R" + (i + 1) })); S.project.nextKey = 4; });
+  const r0 = state.requests.length;
+  const a1 = await page.evaluate(async () => { const r = await ai(promptScreen(S.project, S.records), { task: "screen", json: true }); return Array.isArray(r) ? r.length : -1; });
+  const reqScreen = state.requests[r0];
+  ok("A Orchestrierung", "Aufgabenbezogenes Budget: Screening fordert 4000 sichtbare + 2500 Denk-Tokens an (v2.2: pauschal mindestens 32000) und sendet effort=low", reqScreen && reqScreen.max_tokens === 6500 && reqScreen.effort === "low" && a1 === 3, JSON.stringify(reqScreen));
+  const a2 = await page.evaluate(async () => { const r = await ai(promptScreen(S.project, S.records), { task: "screen", json: true }); return r.length; });
+  ok("A Orchestrierung", "Cache: identische Screening-Anfrage wird ohne API-Aufruf aus dem Projekt-Cache beantwortet", state.requests.length === r0 + 1 && a2 === 3, "Anfragen: " + (state.requests.length - r0));
+  state.truncateNextScreen = true;
+  const a3 = await page.evaluate(async () => { const r = await ai(promptScreen(S.project, S.records.slice(0, 2)), { task: "screen", json: true, noCache: true }); return r; });
+  ok("A Orchestrierung", "Abgeschnittenes JSON wird gerettet: vollständige Elemente bleiben, ohne die ganze Antwort neu anzufordern", Array.isArray(a3) && a3.length === 1 && a3[0].key === "R1", JSON.stringify(a3));
+  const fb = await page.evaluate(async () => { const k = S.settings.apiKey; S.settings.apiKey = ""; S.settings.openaiKey = "sk-test-openai-0123456789012345678901234567890"; try { const r = await ai(promptScreen(S.project, S.records), { task: "screen", json: true, noCache: true }); return { ok: Array.isArray(r), missing: missingKeys().length }; } finally { S.settings.apiKey = k; S.settings.openaiKey = ""; } });
+  const lastReq = state.requests[state.requests.length - 1];
+  ok("A Orchestrierung", "Modellrouter: Ohne Claude-Schlüssel läuft die Aufgabe auf dem gleichwertigen Modell des anderen Anbieters, ohne Blockade", fb.ok && fb.missing === 0 && lastReq.provider === "openai" && lastReq.model === "gpt-6.1-terra", JSON.stringify(lastReq));
+  state.rejectEffortFor = "claude-legacy-x";
+  const ef = await page.evaluate(async () => { S.settings.customModels = [{ id: "claude-legacy-x", name: "Legacy X", provider: "anthropic", inp: 1, out: 5, effort: true }]; S.settings.taskCfg = { ask: { model: "claude-legacy-x" } }; try { const r = await ai("Answer the QUESTION using only the PASSAGES", { task: "ask" }); return { text: r.text, noEffort: S.noEffort && S.noEffort.has("claude-legacy-x") }; } finally { S.settings.taskCfg = {}; S.settings.customModels = []; } });
+  const efReqs = state.requests.filter((r) => r.model === "claude-legacy-x");
+  ok("A Orchestrierung", "Modell ohne Aufwandsstufe: 400-Antwort führt zu genau einer Wiederholung ohne effort, danach merkt sich die App das", ef.noEffort && efReqs.length === 2 && efReqs[0].effort && !efReqs[1].effort, JSON.stringify(efReqs));
+  state.rejectEffortFor = null;
+  const bud = await page.evaluate(async () => { S.project.budget = 0.0001; S.project.usage.cost = 0; const before = performance.now(); await new Promise((res) => { run("Budgettest", async () => { await ai(promptScreen(S.project, S.records), { task: "screen", json: true, noCache: true }); }, { kind: "screen" }).then(res); }); const t = S.tasks.items[0]; S.project.budget = 15; return { status: t.status, err: (t.errors[0] || {}).msg || "" }; });
+  ok("A Budget", "Budget: Ein Aufruf, dessen ungünstigster Fall das Restbudget übersteigt, wird vor dem Senden gestoppt; Aufgabe pausiert", bud.status === "paused" && /kann bis zu/.test(bud.err), JSON.stringify(bud));
+  const tq = state.requests.length; state.delayMs = 2500;
+  const to = await page.evaluate(async () => { S.settings.idleTimeoutSec = 1; try { await ai("Answer the QUESTION using only the PASSAGES", { task: "ask" }); return "no error"; } catch (e) { return e.code; } finally { S.settings.idleTimeoutSec = 240; } });
+  state.delayMs = 0;
+  ok("A Fehlerbehandlung", "Zeitlimit: Anfrage ohne Antwort wird nach dem Limit abgebrochen, genau einmal wiederholt, dann klar gemeldet", to === "timeout" && state.requests.length - tq === 2, to + " · Versuche " + (state.requests.length - tq));
+  const est = await page.evaluate(() => { const e = estimateJob("claims", 10, 14000); return e && e.cost; });
+  ok("A Budget", "Kostenschätzung vor der Ausführung liefert einen Betrag aus Tokenschätzung und hinterlegtem Preis", est > 0 && est < 5, est);
+  await page.evaluate(async (id) => { await deleteProject(id); }, pidA);
+
+  /* ===================== Benchmark: Perspective Article (mock run) ===================== */
+  state.calls.length = 0; state.requests.length = 0; state.overshootSection = "Evidence: what excluded populations do to prediction models"; state.markersIn = "Introduction and thesis"; state.verifyPartialOnce = true;
+  const pidB = await newProject({ type: "perspective", question: Q, words: 1200, lang: "en", title: "Benchmark Perspective", mode: "academic" });
+  await page.evaluate(() => { S.project.autoRevise = true; saveProjectSoon(0); });
+  let a = await drive("synthese");
+  const bm = await page.evaluate(() => { const p = S.project; return { runs: p.searchRuns.map((r) => ({ s: r.source, total: r.total, retrieved: r.retrieved, added: r.added, dupes: r.dupes, err: r.error, sup: !!r.supplementary })), lib: S.records.length, inc: included().length, ledger: (p.ledger.findings || []).length, verified: p.ledger.findings.filter((f) => f.verified).length, notFound: p.ledger.findings.filter((f) => f.kind === "quote" && !f.verified).length, ledgerAI: !!p.ledger.ai, conflicts: p.ledger.findings.filter((f) => (f.conflicts || []).length).length, appraised: included().filter((r) => r.appraisal).length, tools: [...new Set(included().filter((r) => r.appraisal).map((r) => r.appraisal.tool))], novelty: p.novelty && p.novelty.differentiation, stages: stagesFor(p.type) }; });
+  ok("Benchmark", "Ablauf bis zum Kontrollpunkt Argumentation (Autopilot): 9 Etappen inkl. Evidenzregister", a && a.kind === "approve" && a.stage === "synthese" && bm.stages.length === 9 && bm.stages[4] === "evidenz", JSON.stringify(a));
+  ok("B Discovery", "Mehrere Datenbanken: PubMed, OpenAlex und Semantic Scholar je mit Anfrage, Treffern, geladenen Datensätzen, Neuzugängen und Duplikaten protokolliert", ["PubMed", "OpenAlex", "Semantic Scholar"].every((s) => bm.runs.some((r) => r.s === s && r.total != null && r.dupes != null)) && bm.runs.find((r) => r.s === "OpenAlex").dupes === 2 && bm.runs.find((r) => r.s === "Semantic Scholar").dupes === 1, JSON.stringify(bm.runs));
+  const prov = await page.evaluate(() => { const r = S.records.find((x) => x.doi === __FIX[0].doi); return { sources: r.sources, prov: (r.provenance || []).length }; });
+  ok("B Discovery", "Provenienz je Datensatz: Ein in PubMed und OpenAlex gefundener Datensatz kennt beide Suchläufe", prov.prov === 2 && prov.sources.includes("OpenAlex"), JSON.stringify(prov));
+  ok("C Evidenzregister", "Register aus Extraktion: wörtlich belegte Stellen, nicht gefundene Stelle und Paraphrasen getrennt; KI-Struktur mit Widersprüchen", bm.ledger > 20 && bm.notFound === 1 && bm.verified >= 20 && bm.ledgerAI && bm.conflicts >= 2, JSON.stringify({ ledger: bm.ledger, verified: bm.verified, notFound: bm.notFound, conflicts: bm.conflicts }));
+  ok("E Bewertung", "Designspezifische Instrumente gewählt (JBI Querschnitt, JBI Kohorte, PROBAST, CASP, AMSTAR 2)", ["jbi_cross", "jbi_cohort", "probast", "casp_qual", "amstar2"].every((t) => bm.tools.includes(t)) && bm.appraised === bm.inc, JSON.stringify(bm.tools));
+  const apx = await page.evaluate(() => { const r = included().find((x) => x.appraisal && x.appraisal.tool === "probast"); const d = r.appraisal; return { overall: d.overall, d2: d.domains[1].judgment, approved: d.approved, quoteStatus: d.domains[0].vstatus }; });
+  ok("E Bewertung", "Ungültiges Urteil wird zu „unklar“ statt erfunden; PROBAST-Gesamturteil folgt der Regel (eine Domäne hoch → hoch); Vorschlag nicht bestätigt", apx.d2 === "unclear" && apx.overall === "high" && apx.approved === false && apx.quoteStatus === "exact", JSON.stringify(apx));
+  ok("D Neuheit", "Neuheitsprüfung vor der Synthese mit Abgrenzung und Beitrag", bm.novelty === "sufficient");
+  const nvPrompt = state.calls.find((c) => c.kind === "novelty").prompt;
+  ok("D Neuheit", "Artikeltyp-Logik im Prompt: Perspective verlangt These, Einwand und Implikationen; geringe Trefferzahl gilt nicht als Lücke", /original, defensible thesis/.test(nvPrompt) && /not established merely because few records/.test(nvPrompt));
+  const syn = await page.evaluate(() => { const p = S.project; return { arg: !!(p.synthesis.argument && p.synthesis.argument.thesis), fns: p.outline.map((s) => s.fn), glossary: p.glossary.length, grade: (p.synthesis.grade || []).length }; });
+  ok("D Argumentation", "Argumentationsplan mit These, Gegenargumenten und Beitrag; jede Gliederungsposition mit eigener Funktion; Begriffsliste; GRADE je Thema", syn.arg && syn.fns.every(Boolean) && new Set(syn.fns).size === syn.fns.length && syn.glossary >= 1 && syn.grade === 2, JSON.stringify(syn));
+  await page.evaluate(() => goStage("synthese")); await clearToasts(); await shot("10-argumentation", true);
+  await page.evaluate(() => goStage("evidenz")); await clearToasts(); await shot("11-evidenzregister", true);
+  /* interrupt the writing after two sections, reload the page, resume */
+  state.reloadAfterWrites = 2; state.writesSeen = 0;
+  await page.evaluate(() => approveAndContinue("synthese"));
+  await page.waitForTimeout(2500); await page.waitForFunction(() => typeof S !== "undefined" && C.ready && !S.loadingProjects, null, { timeout: 30000 });
+  await installMocks();
+  await page.waitForFunction(() => typeof S !== "undefined" && C.ready && !S.loadingProjects, null, { timeout: 30000 }); state.holdWrites = false;
+  const re = await page.evaluate(async (id) => { await openProject(id); const t = S.tasks.items.find((x) => x.label === "Autopilot"); return { status: t && t.status, note: t && t.note, written: S.project.outline.filter((s) => S.sections[s.id] && S.sections[s.id].text).length, total: S.project.outline.length, resumable: openTasks().length }; }, pidB);
+  ok("A Wiederaufnahme", "Unterbrechung (Seite neu geladen): Aufgabe erscheint als pausiert, bereits geschriebene Abschnitte sind gespeichert", re.status === "paused" && re.written === 2 && re.resumable >= 1, JSON.stringify(re));
+  const writesBefore = state.calls.filter((c) => c.kind === "write").length;
+  await page.evaluate(() => { const t = openTasks()[0]; if (t) resumeTask(t); }); await idle();
+  a = await drive("manuskript");
+  const writesAfter = state.calls.filter((c) => c.kind === "write").length;
+  const ms = await page.evaluate(() => S.project.outline.map((s) => ({ h: s.heading, w: words(S.sections[s.id].text), t: s.target_words, lim: secLimit(s), note: S.sections[s.id].note })));
+  ok("A Wiederaufnahme", "Fortsetzen schreibt nur die fehlenden Abschnitte (keine Wiederholung erledigter Arbeit)", writesAfter - writesBefore === ms.length - 2 && a && a.stage === "manuskript", (writesAfter - writesBefore) + " von " + (ms.length - 2) + " erwarteten Schreibaufrufen");
+  ok("F Manuskript", "Jeder Abschnitt innerhalb seiner Obergrenze; der überlange Entwurf wurde verdichtet, ohne Zitationen zu verlieren", ms.every((x) => x.w <= x.lim) && ms.some((x) => /verdichtet/.test(x.note)), JSON.stringify(ms.map((x) => [x.h.slice(0, 20), x.w, x.lim])));
+  const wp = state.calls.filter((c) => c.kind === "write").pop().prompt;
+  ok("F Manuskript", "Schreibprompt enthält Argumentationsplan, Funktion des Abschnitts, Begriffsliste, Evidenzpaket, GRADE und Regeln zum epistemischen Status", /APPROVED ARGUMENT PLAN/.test(wp) && /ARGUMENTATIVE FUNCTION OF THIS SECTION/.test(wp) && /TERMINOLOGY/.test(wp) && /VERIFIED EVIDENCE FINDINGS FOR THIS SECTION/.test(wp) && /CERTAINTY OF EVIDENCE PER THEME/.test(wp) && /EPISTEMIC STATUS/.test(wp));
+  /* context size: v2.2 method vs v2.3 method on the same project */
+  const ctxCmp = await page.evaluate(() => {
+    const legacy = (sec) => { const p = S.project; const inc = included(); const pri = new Set(sec.keys || []); const prioritized = [...inc.filter((r) => pri.has(r.key)), ...inc.filter((r) => !pri.has(r.key))]; let sources = ""; for (const absChars of [1600, 900, 400, 0]) { sources = prioritized.map((r) => sourcesBlock([r], { abstractChars: pri.has(r.key) ? absChars + 600 : absChars })).join("\n\n"); if (byteLen(sources) < 140000) break; } const idx = (p.outline || []).findIndex((x) => x.id === sec.id); const written = (p.outline || []).map((x, i) => ({ x, i, t: (S.sections[x.id] && S.sections[x.id].text) || "" })).filter((o) => o.t && o.x.id !== sec.id).map((o) => "## " + o.x.heading + "\n" + trunc(o.t, o.i < idx ? 2600 : 1200)).join("\n\n").slice(0, 24000); return { sources, written, chapters: "", neighbours: neighbourContext(sec) }; };
+    const p = S.project; const sec = p.outline[3]; const a = { legacy: promptWrite(p, sec, legacy(sec)).length, v23: promptWrite(p, sec, buildWriteContext(sec)).length };
+    const keep = S.records; const big = []; for (let i = 0; i < 40; i++) { const r = JSON.parse(JSON.stringify(included()[i % included().length])); r.key = "X" + i; r.abstract = (r.abstract + " ").repeat(6); big.push(r); }
+    S.records = [...keep.filter((r) => !(r.screen && r.screen.decision === "include")), ...big]; const b = { legacy: promptWrite(p, sec, legacy(sec)).length, v23: promptWrite(p, sec, buildWriteContext(sec)).length }; S.records = keep; return { a, b };
+  });
+  metrics.context = ctxCmp;
+  ok("F Kontext", "Abschnittsbezogenes Evidenzpaket verkleinert den Schreibprompt bei 40 Studien deutlich (gemessen in Zeichen)", ctxCmp.b.v23 < ctxCmp.b.legacy * 0.6, JSON.stringify(ctxCmp));
+  await page.evaluate(() => goStage("manuskript")); await clearToasts(); await page.evaluate(() => window.scrollTo(0, 0)); await shot("12-manuskript");
+  /* review, revision, claims */
+  state.cutFirstReviewer = true;
+  await page.evaluate(() => approveAndContinue("manuskript")); await idle();
+  a = await drive("pruefung");
+  const rv = await page.evaluate(() => { const r = S.review; const P0 = r.panel; return { mode: P0.mode, roles: Object.keys(P0.reviewers), plan: P0.editor.plan.map((x) => ({ id: x.id, sel: x.selected, done: x.done, rev: x.rev && x.rev.status, from: x.from })), conflicts: P0.editor.conflicts.length, dnc: P0.editor.do_not_change.length, revs: (r.revisions || []).map((x) => ({ h: x.heading, st: x.status, wb: x.wordsBefore, wa: x.wordsAfter, b: x.budget })), claims: visibleClaims().map((c) => ({ v: c.verdict, s: c.sentence.slice(0, 60), cited: c.cited })), allClaims: (r.claims || []).length, autoRounds: r.autoRounds, cost: S.project.usage }; });
+  ok("G Begutachtung", "Wissenschaftliches Gutachten: Rollen A und B unabhängig, danach Herausgeber; Revisionsplan mit Quellen-IDs", rv.mode === "scientific" && rv.roles.join() === "A,B" && rv.plan.length === 3 && rv.plan[0].from.join() === "A1,B1", JSON.stringify(rv.plan));
+  const revCalls = state.calls.filter((c) => c.kind === "reviewer"); const revReqs = state.requests.filter((r) => r.cached);
+  ok("A Orchestrierung", "Leere, abgeschnittene Gutachterantwort wird einmal mit verdoppeltem Spielraum wiederholt", revCalls[0].cut && revReqs.length >= 2 && revReqs[1].max_tokens === revReqs[0].max_tokens * 2, revReqs.map((r) => r.max_tokens).join(" → "));
+  ok("G Begutachtung", "Gemeinsamer Manuskripttext wird als Prompt-Cache gesendet und für den zweiten Gutachter gelesen", revReqs.length >= 3 && rv.cost.cacheRead > 0, "cacheRead=" + rv.cost.cacheRead);
+  ok("G Begutachtung", "Herausgeber: Widerspruch zwischen Gutachtern bleibt sichtbar, ein Kommentar bewusst nicht übernommen; nur gravierend-eindeutige Punkte vorausgewählt", rv.conflicts === 1 && rv.dnc === 1 && rv.plan[0].sel && !rv.plan[1].sel && !rv.plan[2].sel);
+  ok("G Revision", "Ausgewählter Punkt gezielt überarbeitet, nach einer Nachbesserung unabhängig geprüft und erst dann erledigt; Abschnitt nicht länger", rv.plan[0].done && rv.plan[0].rev === "verified" && rv.revs.length >= 1 && rv.revs.every((x) => x.st === "rejected" || x.wa <= x.wb), JSON.stringify(rv.revs));
+  const cv = (v) => rv.claims.filter((c) => c.v === v).length;
+  if (process.env.DEBUG) console.log("DEBUG uncited:", JSON.stringify(await page.evaluate(() => ({ uncited: (S.review.claims || []).filter((c) => !c.cited).map((c) => [c.verdict, c.sentence.slice(0, 50)]), sec0: S.sections[S.project.outline[0].id].text.slice(0, 400), kinds: null }))), JSON.stringify(state.calls.reduce((m, c) => { m[c.kind] = (m[c.kind] || 0) + 1; return m; }, {})));
+  ok("C Aussagen", "Alle substanziellen Aussagen erhalten einen Status, auch Sätze ohne Zitation", rv.claims.length >= 20 && rv.claims.every((c) => c.v) && cv("unsupported") >= 1 && cv("interpretation_unlabeled") >= 1, JSON.stringify({ n: rv.claims.length, all: rv.allClaims, sup: cv("supported"), uns: cv("unsupported"), unl: cv("interpretation_unlabeled"), con: cv("contradicted"), unv: cv("unverifiable") }));
+  ok("C Aussagen", "Sicherung: „gestützt“ ohne auffindbare Stelle wird zu „nicht prüfbar“ herabgestuft; Widerspruch wird erkannt", rv.claims.some((c) => /always invalid/.test(c.s) && c.v === "unverifiable") && rv.claims.some((c) => /fully resolved/.test(c.s) && c.v === "contradicted"));
+  ok("G Revision", "Automatische Revisionsrunden bleiben begrenzt; der Autopilot hält geordnet am Kontrollpunkt", a && a.kind === "approve" && a.stage === "pruefung" && rv.autoRounds <= 2, JSON.stringify(a) + " Runden " + rv.autoRounds);
+  /* claims: outdated only rechecked */
+  const before = state.calls.filter((c) => c.kind === "claims").length;
+  const chg = await page.evaluate(async () => { const sec = S.project.outline[1]; const s = S.sections[sec.id]; const first = splitSentences(parasOf(s.text)[0])[0]; setSectionText(sec.id, s.text.replace(first, first.replace(/^(\S+)/, "Indeed, $1")), "Test"); await new Promise((r) => run("Quellenprüfung", claimsCore, { kind: "claims" }).then(r)); return { outdated: (S.review.claimsOutdated || []).length }; });
+  const after = state.calls.filter((c) => c.kind === "claims").length;
+  ok("C Aussagen", "Geänderte Aussage: alte Prüfung als veraltet archiviert, nur die geänderte Aussage neu geprüft (ein Paket)", chg.outdated >= 1 && after - before === 1, JSON.stringify(chg) + " Pakete " + (after - before));
+  await page.evaluate(() => goStage("pruefung")); await clearToasts(); await shot("13-begutachtung", true);
+  /* response doc, submission mode */
+  const resp = await page.evaluate(() => buildResponseDoc()); fs.writeFileSync(path.join(OUT, "response-to-reviewers.md"), resp);
+  ok("G Begutachtung", "Antwort an die Gutachter aus Kommentaren, Plan und geprüften Revisionen, mit Platzhaltern für offene Punkte", /Kommentar A1/.test(resp) && /Umgesetzt \(Revisionspunkt E1, unabhängig geprüft/.test(resp) && /Noch offen \(Revisionspunkt E2\)/.test(resp) && /\[Antwort der Autorin ergänzen\]/.test(resp));
+  await page.evaluate(() => { S.project.mode = "submission"; S.reviewMode = "submission"; S.review.panel = null; }); await page.evaluate(() => doReviewPanel("submission")); await idle();
+  const sub = state.calls.filter((c) => c.kind === "reviewer").slice(-3);
+  const resp2 = await page.evaluate(() => buildResponseDoc());
+  ok("G Begutachtung", "Antwortschreiben nennt bewusst nicht übernommene Kommentare mit Begründung des Herausgebers", /Nicht übernommen\. Begründung/.test(resp2));
+  ok("G Begutachtung", "Einreichungsgutachten: drei Rollen; methodische Transparenz bleibt Thema, auch wenn der Arbeitsablauf im Text ausgeblendet ist", sub.map((c) => c.role).join() === "A,B,C" && sub.every((c) => /Methodological transparency is in scope/.test(c.prompt) && !/OUT OF SCOPE/.test(c.prompt)));
+  const gap = await page.evaluate(() => { S.project.mode = "submission"; const c = visibleClaims().find((x) => x.cited); Object.assign(c, { verdict: "unsupported", done: false, human: null, selected: true }); return stageGaps("pruefung"); });
+  ok("C Aussagen", "Modus Einreichung: Freigabe gesperrt, solange nicht gestützte Aussagen weder überarbeitet noch bestätigt sind", /Aussagen sind nicht gestützt/.test(gap || ""), gap);
+  const appr = await page.evaluate(() => { visibleClaims().filter((c) => NEEDS_WORK.has(c.verdict) && !claimResolved(c)).forEach((c) => setClaimHuman(c, "approved")); return stageGaps("pruefung"); });
+  ok("C Aussagen", "Nach deiner Bestätigung der offenen Aussagen ist die Freigabe möglich", appr === null, appr);
+  /* journal, declarations, export package */
+  await page.evaluate(() => { S.project.guidelines = "Perspectives: up to 1300 words, abstract 150 words unstructured. Required: conflict of interest, funding, AI use, data availability."; }); await page.evaluate(() => run("Zeitschriftenprofil", journalCore)); await idle();
+  const jp = await page.evaluate(() => ({ J: S.project.journalProfile, gaps: (() => { S.stage = "export"; render(); return [...document.querySelectorAll(".panel .row.small")].map((x) => x.textContent).filter((t) => /Erklärungen|Zeitschriftenprofil|Wortgrenze/.test(t)); })() }));
+  ok("I Zeitschrift", "Anforderungen aus eingefügten Richtlinien übernommen und als nicht extern verifiziert gekennzeichnet; Bereitschaft prüft Wortgrenze und Erklärungen", jp.J.wordLimit === 1300 && jp.J.verified === false && jp.J.declarations.length === 4 && jp.gaps.some((t) => /nicht extern verifiziert/.test(t)) && jp.gaps.some((t) => /Verlangte Erklärungen fehlen/.test(t)), JSON.stringify(jp.gaps));
+  await page.evaluate(() => { S.project.declarations = Object.assign(S.project.declarations || {}, { coi: "The authors declare no competing interests.", funding: "No funding (test)." }); approveStage("pruefung", false); goStage("export"); }); await clearToasts(); await shot("14-export", true);
+  const pkg = await page.evaluate(async () => { const b = await buildPackage(); return Array.from(new Uint8Array(await b.arrayBuffer())); });
+  const z = await JSZip.loadAsync(Buffer.from(pkg)); const names = Object.keys(z.files);
+  const docx = await JSZip.loadAsync(await z.file(names.find((n) => /\.docx$/.test(n))).async("nodebuffer")); const dx = await docx.file("word/document.xml").async("string");
+  const csl = JSON.parse(await z.file("references.csl.json").async("string")); const allTxt = (await Promise.all(names.filter((n) => !/\.docx$/.test(n) && !z.files[n].dir).map((n) => z.file(n).async("string")))).join("\n");
+  ok("I Export", "Einreichungspaket enthält Manuskript, Literatur (BibTeX, CSL-JSON), Suchprotokoll, Evidenzregister, Aussagenprüfung, Bewertung, Revisionsverlauf und Antwortschreiben", ["references.csl.json", "search-log.md", "search-log.csv", "evidence-ledger.csv", "claims-verification.csv", "appraisal.csv", "revision-history.md", "response-to-reviewers.md", "pruefbericht.md", "audit.json", "latex/main.tex", "latex/references.bib"].every((n) => names.includes(n)), names.join(", "));
+  ok("I Export", "Erklärungen im Word-Manuskript; CSL-JSON gültig; keine API-Schlüssel im Paket", /Declarations/.test(dx) && /no competing interests/.test(dx) && csl.length >= 3 && csl[0].author && csl[0].issued && !/sk-ant-|sk-test/.test(allTxt));
+  const searchLog = await z.file("search-log.md").async("string");
+  ok("I Export", "Suchprotokoll im Paket entspricht den tatsächlichen Suchläufen", ["PubMed", "OpenAlex", "Semantic Scholar"].every((s) => searchLog.includes(s)));
+  fs.writeFileSync(path.join(OUT, "benchmark-package.zip"), Buffer.from(pkg));
+  metrics.benchmark = await page.evaluate(() => ({ usage: S.project.usage, words: msWordStats(), claims: visibleClaims().length, tasks: S.tasks.items.length }));
+  const reqsB = state.requests.slice();
+  metrics.benchmarkRequests = { n: reqsB.length, sumMaxTokens: reqsB.reduce((x, r) => x + r.max_tokens, 0), v22Equivalent: reqsB.length * 32000, byKind: state.calls.reduce((m, c) => { m[c.kind] = (m[c.kind] || 0) + 1; return m; }, {}), promptChars: state.calls.reduce((x, c) => x + c.len, 0) };
+  ok("A Budget", "Summe der angeforderten Token-Obergrenzen im Benchmark deutlich unter dem Wert, den v2.2 für dieselben Aufrufe reserviert hätte (≥ 32000 je Aufruf)", metrics.benchmarkRequests.sumMaxTokens < metrics.benchmarkRequests.v22Equivalent * 0.6, metrics.benchmarkRequests.sumMaxTokens + " gegenüber " + metrics.benchmarkRequests.v22Equivalent);
+
+  /* ===================== B. Discovery failure paths and supplementary searches ===================== */
+  state.s2Fail = true;
+  const pidS = await newProject({ type: "scoping", question: "Wie wird kognitiver Abbau bei Menschen mit intellektueller Beeinträchtigung erfasst?", words: 1500, lang: "de", mode: "submission" });
+  await page.evaluate(() => { S.project.strategy.useS2 = true; S.project.outlineHeadsTest = true; });
+  state.outlineHeads = ["Einleitung", "Methoden", "Ergebnisse", "Diskussion"];
+  a = await drive("screening"); if (process.env.DEBUG) console.log("DEBUG scoping drive:", JSON.stringify(a), await page.evaluate(() => JSON.stringify({ stage: S.stage, stages: S.project.stages, runs: S.project.searchRuns.length, recs: S.records.length, tasks: S.tasks.items.slice(0, 4).map((t) => [t.label, t.status, (t.errors[0] || {}).msg]) })));
+  const s2 = await page.evaluate(() => ({ run: S.project.searchRuns.find((r) => r.source === "Semantic Scholar"), facts: processFacts(S.project, true), lib: S.records.length }));
+  ok("B Discovery", "Fehler einer Datenbank wird protokolliert, die Suche läuft weiter, der Methodenteil erhält den ausdrücklichen Hinweis, diese Datenbank nicht als durchsucht darzustellen", s2.run && s2.run.error && s2.lib > 10 && /FAILED[^\n]*Semantic Scholar/.test(s2.facts), JSON.stringify(s2.run));
+  state.s2Fail = false;
+  await page.evaluate(() => approveAndContinue("screening")); await idle();
+  const cit = await page.evaluate(async () => { await new Promise((r) => run("Zitationssuche", citationSearchCore).then(r)); const run0 = S.project.searchRuns.find((r) => r.method === "citation"); return { run: run0, seminal: S.records.filter((r) => r.citation && r.citation.seminal).length, facts: processFacts(S.project, true) }; });
+  ok("B Discovery", "Zitationssuche vorwärts und rückwärts über OpenAlex: verbundene Arbeiten übernommen, Schlüsselpublikationen markiert, als ergänzende Suche getrennt dokumentiert", cit.run && cit.run.added >= 2 && cit.run.supplementary && cit.seminal >= 2 && /Supplementary searches, reported separately/.test(cit.facts), JSON.stringify({ added: cit.run && cit.run.added, seminal: cit.seminal }));
+  const imp = await page.evaluate(async () => { const parsed = parseReferenceFile("x.ris", ["TY  - JOUR", "AU  - Import, Ina", "TI  - Testdatensatz Scopus: import record on dementia screening", "T2  - Journal of Test Data", "PY  - 2021", "DO  - 10.0000/rs-import.1", "ER  - "].join("\r\n")); await new Promise((r) => { importRefs(parsed, false, { db: "Scopus", query: "TITLE-ABS-KEY(dementia AND \"intellectual disability\")", date: "2026-11-20", total: "57" }); const t = setInterval(() => { if (!S.busy) { clearInterval(t); r(); } }, 50); }); return S.project.searchRuns.find((r) => r.source === "Scopus (Import)"); });
+  ok("B Discovery", "Scopus-Export importiert mit Herkunft, Suchstring, Datum und Trefferzahl", imp && imp.total === 57 && /TITLE-ABS-KEY/.test(imp.query) && imp.searchDate === "2026-11-20" && imp.added === 1, JSON.stringify(imp));
+  const cov = await page.evaluate(() => conceptCoverage(S.project).map((c) => c.name + ":" + c.status));
+  ok("B Discovery", "Konzeptabdeckung je Suchblock bewertet (statt bloßer Trefferzahl)", cov.length === 3 && cov.every((c) => /:(good|thin|none)$/.test(c)), cov.join(", "));
+  await page.evaluate(() => { S.records.filter((r) => !(r.screen && r.screen.decision)).forEach((r) => { r.screen = { decision: "exclude", by: "user", at: nowISO() }; }); });
+  a = await drive("synthese");
+  const oa = await page.evaluate(() => included().map((r) => r.oa).filter(Boolean));
+  ok("B Discovery", "Unpaywall: offener Volltext gefunden; da der Server den Direktabruf verweigert, bleibt ein Link mit Hinweis statt eines erfundenen Volltexts", oa.length >= 1 && oa.every((x) => x.status === "open" && x.url && x.note), JSON.stringify(oa[0]));
+  a = await drive("manuskript"); if (a && a.stage === "synthese") { await page.evaluate(() => approveAndContinue("synthese")); await idle(); a = await drive("manuskript"); }
+  await page.evaluate(() => approveAndContinue("manuskript")); await idle(); a = await drive("pruefung");
+  const scp = await page.evaluate(() => ({ rep: S.review.reporting, panel: S.review.panel && S.review.panel.mode, roles: S.review.panel && Object.keys(S.review.panel.reviewers) }));
+  ok("E Berichtsstandard", "Scoping Review im Modus Einreichung: PRISMA-ScR-Vorprüfung mit 22 Items; „berichtet“ ohne auffindbare Stelle wird zu „teilweise“", scp.rep && scp.rep.name === "PRISMA-ScR" && scp.rep.items.length === 22 && scp.rep.items[1].status === "partial" && scp.rep.items[2].status === "not reported", JSON.stringify(scp.rep && scp.rep.items.slice(0, 3)));
+  ok("G Begutachtung", "Scoping Review: Einreichungsgutachten mit drei Rollen", scp.panel === "submission" && scp.roles.join() === "A,B,C");
+  const scWrite = state.calls.filter((c) => c.kind === "write").pop().prompt;
+  ok("D Artikeltyp", "Scoping-Logik im Schreibprompt: keine These über die Evidenz hinaus", /Map the extent, range and nature of the evidence/.test(scWrite));
+  /* 100+ claims, no cap, checkpoint resume */
+  const big = await page.evaluate(async () => {
+    const sec = S.project.outline.find((s) => !s.headingOnly); const r = included()[0]; const sents = splitSentences(r.abstract);
+    const txt = Array.from({ length: 104 }, (x, i) => sents[i % sents.length].replace(/\.$/, "") + " (variant " + i + ") [@" + r.key + "].").join(" ");
+    setSectionText(sec.id, txt, "Test"); S.review.claims = []; return { n: extractClaims().length };
+  });
+  const cb = state.calls.filter((c) => c.kind === "claims").length;
+  state.abortClaimsAfter = 2; state.claimsSeen = 0;
+  await page.evaluate(() => { run("Quellenprüfung", claimsCore, { kind: "claims" }); }); await page.waitForTimeout(300); await idle();
+  const part = await page.evaluate(() => ({ checked: S.review.claims.filter((c) => c.verdict).length, task: S.tasks.items[0].status }));
+  await page.evaluate(() => resumeTask(openTasks().find((t) => t.resume === "claims"))); await idle();
+  const fin = await page.evaluate(() => ({ checked: S.review.claims.filter((c) => c.verdict).length, total: S.review.claims.length }));
+  const ca = state.calls.filter((c) => c.kind === "claims").length - cb;
+  ok("C Aussagen", "Keine 90er-Grenze: alle " + big.n + " Aussagen geprüft (v2.2 hätte höchstens 90 geprüft)", fin.checked === fin.total && fin.total >= 104, JSON.stringify(fin));
+  ok("A Wiederaufnahme", "Abgebrochene Aussagenprüfung: Zwischenstand gespeichert, Fortsetzen prüft nur offene Aussagen", part.task === "cancelled" && part.checked >= 16 && part.checked < fin.total && ca <= Math.ceil(fin.total / 8) + 3, JSON.stringify(part) + " Pakete gesamt " + ca);
+  await page.evaluate(async (id) => { await deleteProject(id); }, pidS);
+
+  /* ===================== H. Research memory and reuse ===================== */
+  const pidH = await newProject({ type: "narrative", question: "Zweites Projekt mit überlappender Literatur", words: 1500, mode: "quick" });
+  await page.evaluate(() => { S.records = __FIX.slice(0, 2).map((r, i) => Object.assign(JSON.parse(JSON.stringify(r)), { key: "R" + (i + 1), screen: { decision: "include", by: "user" }, extraction: null, evidence: [] })); S.project.nextKey = 3; return Promise.all(S.records.map(saveRecord)); });
+  const ru0 = state.requests.length;
+  await page.evaluate(async () => { await findReuse(); }); const cand = await page.evaluate(() => S.reuse.list.length);
+  await page.evaluate(async () => { for (const x of [...S.reuse.list]) await applyReuse(x); });
+  const reuse = await page.evaluate(() => ({ ex: included().filter((r) => r.extraction).length, flag: included().every((r) => r.reuse && !r.reuse.checked), gap: stageGaps("extraktion"), appr: included().filter((r) => r.appraisal).every((r) => !r.appraisal.approved) }));
+  ok("H Gedächtnis", "Wiederverwendung: Extraktionen aus dem Benchmark-Projekt übernommen, ohne API-Aufruf, mit Herkunft; Etappe bleibt gesperrt, bis die Anwendbarkeit geprüft ist", cand === 2 && reuse.ex === 2 && reuse.flag && /noch nicht auf Anwendbarkeit geprüft/.test(reuse.gap || "") && reuse.appr && state.requests.length === ru0, JSON.stringify(reuse));
+  await page.evaluate(() => openMemory()); await page.waitForFunction(() => S.memory); await clearToasts(); await shot("15-gedaechtnis", true);
+  const mem = await page.evaluate(() => ({ shared: S.memory.items.filter((it) => new Set(it.uses.map((u) => u.pid)).size > 1).length, hyps: S.memory.hyps.length }));
+  ok("H Gedächtnis", "Forschungsgedächtnis zeigt projektübergreifend genutzte Publikationen und gespeicherte Beiträge", mem.shared >= 2 && mem.hyps >= 1, JSON.stringify(mem));
+  await page.evaluate(async (id) => { S.view = "home"; await deleteProject(id); }, pidH);
+
+  /* ===================== J. Interface ===================== */
+  await page.evaluate(async (id) => { await openProject(id); }, pidB);
+  const ui = await page.evaluate(() => { render(); const rail = [...document.querySelectorAll(".rail .step .t")].map((x) => x.textContent); const unnamed = [...document.querySelectorAll("button")].filter((b) => !b.textContent.trim() && !b.getAttribute("title") && !b.getAttribute("aria-label")).length; return { rail, unnamed, mode: !!document.querySelector("button.chip.acc[title='Arbeitsmodus ändern']"), tasks: [...document.querySelectorAll(".proj-head .btn")].some((b) => /Aufgaben/.test(b.textContent)) }; });
+  ok("J Oberfläche", "Workflow mit 9 Etappen sichtbar, Arbeitsmodus und Aufgaben im Kopfbereich, alle Schaltflächen benannt", ui.rail.length === 9 && ui.rail[4] === "Evidenzregister" && ui.mode && ui.tasks && ui.unnamed === 0, JSON.stringify(ui));
+  await page.evaluate(() => showTasks()); await shot("16-aufgaben"); await page.evaluate(() => { document.querySelector("#modal").hidden = true; showCosts(); }); await shot("17-kosten"); await page.evaluate(() => { document.querySelector("#modal").hidden = true; });
+  await page.setViewportSize({ width: 390, height: 820 }); await page.evaluate(() => goStage("evidenz")); await clearToasts();
+  const mob = await page.evaluate(() => ({ fits: document.documentElement.scrollWidth <= window.innerWidth + 1, wide: [...document.querySelectorAll("#main *")].filter((el) => { const r = el.getBoundingClientRect(); return r.right > window.innerWidth + 1 && !el.closest(".tbl-wrap") && !el.closest(".rail"); }).slice(0, 6).map((el) => el.tagName + "." + el.className + " " + Math.round(el.getBoundingClientRect().right)) })); await shot("18-mobil");
+  ok("J Oberfläche", "Schmale Ansicht (390 px) ohne horizontales Scrollen", mob.fits, JSON.stringify(mob.wide));
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await page.evaluate(() => { S.settings.theme = "dark"; applyTheme(); goStage("pruefung"); }); await clearToasts(); await shot("19-dunkel"); await page.evaluate(() => { S.settings.theme = "light"; applyTheme(); render(); });
+  await page.evaluate(() => openSettings()); await clearToasts(); await shot("20-einstellungen", true);
+  const settingsUi = await page.evaluate(() => [...document.querySelectorAll(".panel-h h3")].map((x) => x.textContent));
+  ok("J Oberfläche", "Einstellungen: Aufgaben, Modelle und Token-Budgets als aufklappbarer Bereich", settingsUi.includes("Aufgaben, Modelle und Token-Budgets"));
+
+  const errs = log.filter((l) => /PAGEERROR/.test(l));
+  ok("Regression", "Keine JavaScript-Fehler im gesamten Durchlauf", !errs.length, errs.slice(0, 3).join(" || "));
+  const bad = results.filter((r) => !r.ok);
+  fs.writeFileSync(path.join(OUT, "results.json"), JSON.stringify({ at: new Date().toISOString(), passed: results.length - bad.length, total: results.length, results, metrics, mock: true }, null, 1));
+  fs.writeFileSync(path.join(OUT, "console.log"), log.join("\n"));
+  console.log("\n" + (results.length - bad.length) + " von " + results.length + " Prüfungen bestanden (Mock-Tests).");
+  console.log("Metriken: " + JSON.stringify(metrics));
+  await browser.close(); process.exit(bad.length ? 1 : 0);
+})().catch((e) => { console.error("TEST CRASH", e); process.exit(2); });

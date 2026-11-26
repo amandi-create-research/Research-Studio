@@ -1,0 +1,12 @@
+{
+  "name": "research-studio-tests",
+  "private": true,
+  "description": "Browser tests for Research Studio. All language-model and database responses are mocks (test fixtures), never live calls. Playwright is used from the environment (require('playwright')).",
+  "scripts": {
+    "test": "node e2e.cjs"
+  },
+  "devDependencies": {
+    "jszip": "3.10.1",
+    "pdfjs-dist": "3.11.174"
+  }
+}

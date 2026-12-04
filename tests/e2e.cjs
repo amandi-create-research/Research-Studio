@@ -150,7 +150,7 @@ const respond = makeResponder(state);
   await page.evaluate(async (id) => { await deleteProject(id); }, pidA);
 
   /* ===================== Benchmark: Perspective Article (mock run) ===================== */
-  state.calls.length = 0; state.requests.length = 0; state.overshootSection = "Evidence: what excluded populations do to prediction models"; state.markersIn = "Introduction and thesis"; state.verifyPartialOnce = true;
+  state.calls.length = 0; state.requests.length = 0; state.overshootSection = "Evidence: what excluded populations do to prediction models"; state.markersIn = "Why underrepresentation matters now"; state.verifyPartialOnce = true;
   const pidB = await newProject({ type: "perspective", question: Q, words: 1200, lang: "en", title: "Benchmark Perspective", mode: "academic" });
   await page.evaluate(() => { S.project.autoRevise = true; saveProjectSoon(0); });
   let a = await drive("synthese");
@@ -223,7 +223,7 @@ const respond = makeResponder(state);
   ok("G Revision", "Automatische Revisionsrunden bleiben begrenzt; der Autopilot hält geordnet am Kontrollpunkt", a && a.kind === "approve" && a.stage === "pruefung" && rv.autoRounds <= 2, JSON.stringify(a) + " Runden " + rv.autoRounds);
   /* claims: outdated only rechecked */
   const before = state.calls.filter((c) => c.kind === "claims").length;
-  const chg = await page.evaluate(async () => { const sec = S.project.outline[1]; const s = S.sections[sec.id]; const first = splitSentences(parasOf(s.text)[0])[0]; setSectionText(sec.id, s.text.replace(first, first.replace(/^(\S+)/, "Indeed, $1")), "Test"); await new Promise((r) => run("Quellenprüfung", claimsCore, { kind: "claims" }).then(r)); return { outdated: (S.review.claimsOutdated || []).length }; });
+  const chg = await page.evaluate(async () => { const sec = S.project.outline.find((x) => { const t = S.sections[x.id] && S.sections[x.id].text; return t && /\[@/.test(splitSentences(parasOf(t)[0])[0] || ""); }); const s = S.sections[sec.id]; const first = splitSentences(parasOf(s.text)[0])[0]; setSectionText(sec.id, s.text.replace(first, first.replace(/^(\S+)/, "Indeed, $1")), "Test"); await new Promise((r) => run("Quellenprüfung", claimsCore, { kind: "claims" }).then(r)); return { outdated: (S.review.claimsOutdated || []).length }; });
   const after = state.calls.filter((c) => c.kind === "claims").length;
   ok("C Aussagen", "Geänderte Aussage: alte Prüfung als veraltet archiviert, nur die geänderte Aussage neu geprüft (ein Paket)", chg.outdated >= 1 && after - before === 1, JSON.stringify(chg) + " Pakete " + (after - before));
   await page.evaluate(() => goStage("pruefung")); await clearToasts(); await shot("13-begutachtung", true);
@@ -557,6 +557,106 @@ const respond = makeResponder(state);
     S.settings.coreDefaults = { narrative: { maxCore: 45 } }; const v = maxCoreOf({ type: "narrative" }); const v2 = maxCoreOf({ type: "narrative", maxCore: 20 }); S.settings.coreDefaults = {}; S.view = "project"; S.stage = "konzept"; render();
     return { rows, ok1, v, v2, konzept: !!document.querySelector("#k-maxcore") && !!document.querySelector("#k-reftarget") }; });
   ok("K Kernquellen", "Höchstzahl und Richtwert in Konzept und Einstellungen editierbar; Projektwert vor Einstellung vor Typvorgabe", k11.rows && k11.ok1 && k11.v === 45 && k11.v2 === 20 && k11.konzept, JSON.stringify(k11));
+  /* ===================== v2.5 Part 3: structure, opening and conclusion ===================== */
+  const synP3 = state.calls.find((c) => c.kind === "synthesis").prompt;
+  const bOut = await page.evaluate(async (pid) => { await openProject(pid); return S.project.outline.map((s) => ({ h: s.heading, role: s.role, owns: s.owns || [] })); }, pidB);
+  ok("L Struktur", "Synthese-Schema enthält role und owns; Einleitung und Fazit tragen die konventionelle Überschrift, die übrigen bleiben inhaltsbezogen", /"role": string, "owns": \[string\]/.test(synP3) && /lead_in/.test(synP3) && /The first section has the role "opening" and the heading "Introduction"/.test(synP3) && /The last section has the role "conclusion" and the heading "Conclusions"/.test(synP3)
+    && bOut[0].h === "Introduction" && bOut[0].role === "opening" && bOut[bOut.length - 1].h === "Conclusions" && bOut[bOut.length - 1].role === "conclusion" && bOut[1].h === "Why underrepresentation matters now" && bOut[0].owns.includes("thesis"), JSON.stringify({ bOut }));
+  const l1 = await page.evaluate(async () => {
+    const id = "p_legacy24roles";
+    const p = { id, title: "Gliederung aus Version 2.4", type: "narrative", question: "Alte Frage?", lang: "de", journal: "", guidelines: "", words: 4000, pages: 4, absWords: 250, createdAt: "2026-11-20T10:00:00.000Z", updatedAt: "2026-11-21T10:00:00.000Z", mode: "academic", schemaVersion: 3, glossary: [],
+      stages: { konzept: "approved" }, nextKey: 1, dupesRemoved: 0, searchRuns: [], ms: { title: "", abstract: "", keywords: "" }, konzept: null, synthesis: null, keyFindings: [], visuals: [], modelArticles: { items: [], structure: null, summary: "" }, strategy: { blocks: [], maxRecords: 100 }, checkpoints: "key", budget: 0, usage: { input: 0, output: 0, cost: 0, calls: 0 },
+      outline: [{ id: "s_a", heading: "Warum Ausschluss die Vorhersage verzerrt", level: 1, target_words: 500, keys: [] }, { id: "s_b", heading: "Methodik der Literaturauswahl", level: 1, target_words: 400, keys: [] }, { id: "s_c", heading: "Befunde im Überblick", level: 1, target_words: 300, keys: [] }, { id: "s_d", heading: "Kohorten", level: 2, target_words: 900, keys: [] }, { id: "s_e", heading: "Messinstrumente", level: 2, target_words: 900, keys: [] }, { id: "s_f", heading: "Was jetzt zu tun ist", level: 1, target_words: 400, keys: [] }] };
+    await Store.save(P.project(id), p); await loadProjects(); await openProject(id);
+    return S.project.outline.map((s) => s.heading + "|" + s.role + "|" + s.target_words);
+  });
+  ok("L Struktur", "Altes Projekt erhält die Rollen per Fallback (erster Abschnitt Einleitung, letzter Fazit, Ebene 1 mit Unterabschnitten Überleitung, Methodik über die Überschrift); Überschriften und Wortziele bleiben unverändert",
+    JSON.stringify(l1) === JSON.stringify(["Warum Ausschluss die Vorhersage verzerrt|opening|500", "Methodik der Literaturauswahl|methods|400", "Befunde im Überblick|lead_in|300", "Kohorten|body|900", "Messinstrumente|body|900", "Was jetzt zu tun ist|conclusion|400"]), JSON.stringify(l1));
+  /* dedicated outline in the project with 120 sources: writing order, role prompts, conclusion sources, methods via role */
+  const l2pre = await page.evaluate(async (pid) => {
+    await openProject(pid); const p = S.project; p.describeWorkflow = false;
+    p.synthesis = { themes: [], contradictions: [], gaps: [], argument: { established: [{ text: "Ausschluss ist dokumentiert", keys: ["R1"] }], problem: "Validität unklar", question: "Wie wirkt der Ausschluss?", thesis: "Der Ausschluss begrenzt die Validität.", support: [{ text: "Schlechte Kalibrierung", keys: ["R2"] }], counter: [{ text: "Messprobleme", keys: ["R3"] }], contribution: "Verknüpfung beider Stränge", implications: "Einschluss und Validierung", limitations: "Wenige Studien" } };
+    p.outline = [{ id: "s_o", heading: "Einleitung", level: 1, target_words: 600, keys: [], role: "opening", fn: "f1" }, { id: "s_l", heading: "Zwei Befundlinien", level: 1, target_words: 60, keys: [], role: "lead_in", fn: "f2" }, { id: "s_b1", heading: "Kalibrierung in Kohorten", level: 2, target_words: 1500, keys: ["R1", "R2"], role: "body", fn: "f3" },
+      { id: "s_b2", heading: "Messinvarianz der Instrumente", level: 2, target_words: 1500, keys: ["R3", "R4"], role: "body", fn: "f4" }, { id: "s_m", heading: "Wie die Belege zusammenkamen", level: 1, target_words: 600, keys: [], role: "methods", fn: "f5" }, { id: "s_d", heading: "Was die Befunde bedeuten", level: 1, target_words: 1440, keys: ["R5"], role: "discussion", fn: "f6" }, { id: "s_c", heading: "Fazit", level: 1, target_words: 300, keys: ["R9"], role: "conclusion", fn: "f7" }];
+    for (const s of p.outline) delete S.sections[s.id];
+    const tot0 = p.outline.reduce((a, s) => a + s.target_words, 0); rebalanceMethods(p); const tot1 = p.outline.reduce((a, s) => a + s.target_words, 0);
+    const vf = validateOutline(p).map((x) => x.code);
+    return { tot0, tot1, m: p.outline.find((s) => s.id === "s_m").target_words, full: p.outline.find((s) => s.id === "s_m").fullTarget, vf };
+  }, pidK);
+  const lc0 = state.calls.length;
+  await page.evaluate(() => run("Manuskript schreiben", writeAllCore, { kind: "writeAll" })); await idle();
+  const wcalls = state.calls.slice(lc0).filter((c) => c.kind === "write");
+  const order = wcalls.map((c) => c.sec);
+  const prOf = (hd) => (wcalls.find((c) => c.sec === hd) || {}).prompt || "";
+  const pO = prOf("Einleitung"), pC = prOf("Fazit"), pB1 = prOf("Kalibrierung in Kohorten"), pB2 = prOf("Messinvarianz der Instrumente"), pM = prOf("Wie die Belege zusammenkamen");
+  const CONNECT = "The first paragraph connects to the end of the preceding section.", HANDOVER = "The last paragraph ends where the following section can begin, without announcing that section.";
+  ok("L Struktur", "writeAllCore schreibt Hauptteil und Methodik, dann Diskussion, dann Fazit, dann Einleitung, zuletzt die Überleitung", JSON.stringify(order) === JSON.stringify(["Kalibrierung in Kohorten", "Messinvarianz der Instrumente", "Wie die Belege zusammenkamen", "Was die Befunde bedeuten", "Fazit", "Einleitung", "Zwei Befundlinien"]), JSON.stringify(order));
+  ok("L Struktur", "Prompt der Einleitung enthält ROLE_RULES.opening und die Ausnahme der Anti-Floskel-Regel, nicht den Anschlusssatz; Prompt des Fazits enthält ROLE_RULES.conclusion, nicht den Überleitungssatz", /ROLE OF THIS SECTION: opening of the manuscript/.test(pO) && !pO.includes(CONNECT) && pO.includes(HANDOVER) && /Exceptions: the aim statement at the end of the opening section/.test(pO)
+    && /ROLE OF THIS SECTION: conclusion of the manuscript/.test(pC) && !pC.includes(HANDOVER) && pC.includes(CONNECT) && /Exceptions: the aim statement/.test(pC) && !/ROLE OF THIS SECTION/.test(pB1) && !/Exceptions: the aim statement/.test(pB1) && !pB1.includes(CONNECT) && pB2.includes(CONNECT) && pB2.includes(HANDOVER),
+    JSON.stringify({ o: [/opening of the manuscript/.test(pO), pO.includes(CONNECT), pO.includes(HANDOVER)], c: [/conclusion of the manuscript/.test(pC), pC.includes(HANDOVER), pC.includes(CONNECT)], b1: pB1.includes(CONNECT), b2: pB2.includes(CONNECT) }));
+  const l2 = await page.evaluate(() => { const p = S.project; const ks = new Set(); for (const id of ["s_b1", "s_b2", "s_m", "s_d"]) keysInText(S.sections[id].text).forEach((k) => ks.add(k)); return { cited: [...ks] }; });
+  const srcC = (pC.split("\nSOURCES:\n")[1] || "").split("\n\n").filter((b) => /^\[R\d+\] /.test(b) || /^SUPPLEMENTARY/.test(b)).join("\n\n");
+  const keysC = [...new Set([...srcC.matchAll(/^\[(R\d+)\] /gm)].map((m) => m[1]))];
+  ok("L Struktur", "Das Fazit erhält nur Keys, die die übrigen Abschnitte bereits zitieren, und die Regel gegen neue Quellen", keysC.length > 0 && keysC.every((k) => l2.cited.includes(k)) && /Cite only keys that the other sections already cite\. Introduce no new source and no new finding\./.test(pC) && !/Cite only keys that the other sections already cite/.test(pB1) && !/VERIFIED EVIDENCE FINDINGS FOR THIS SECTION/.test(pC), JSON.stringify({ keysC, cited: l2.cited }));
+  ok("L Struktur", "Die Literaturbasis-Regel greift bei einem Methodenabschnitt mit inhaltsbezogener Überschrift und role „methods“; sein Wortziel sinkt auf 120, die Wörter gehen an den Hauptteil", /LITERATURE BASIS: Summarise how the literature was identified in at most three sentences/.test(pM) && !/LITERATURE BASIS/.test(pB1) && l2pre.m === 120 && l2pre.full === 600 && Math.abs(l2pre.tot1 - l2pre.tot0) <= 20, JSON.stringify(l2pre));
+  ok("L Struktur", "Argumentationsplan verteilt: Einleitung trägt These und Problem, Hauptteil stützende und widersprechende Evidenz, der Rest als Kontext ohne Wiederholung", /YOUR CONTENT[^]*Zentrale These oder Zielsetzung: Der Ausschluss begrenzt[^]*CONTEXT, DO NOT RESTATE[^]*Stützende Evidenz/.test(pO) && /YOUR CONTENT \(the parts of the plan this section carries\):\nStützende Evidenz[^]*CONTEXT, DO NOT RESTATE[^]*Zentrale These/.test(pB1) && /Zentrale Forschungsfrage \(answer it\)/.test(pC) && /ALREADY WRITTEN SECTIONS \(topic sentence of each paragraph and, in full, the last paragraph/.test(pC) && /Last paragraph: /.test(pC));
+  const l3 = await page.evaluate(() => {
+    const p = S.project; const keep = p.outline;
+    p.outline = [{ id: "v1", heading: "Einleitung", level: 1, target_words: 1500, role: "opening", fn: "a" }, { id: "v2", heading: "Hauptteil A", level: 1, target_words: 2500, role: "body", fn: "b" }, { id: "v3", heading: "Hauptteil B", level: 1, target_words: 2000, role: "body", fn: "b" }];
+    const t = targetWords(p); const f1 = validateOutline(p).map((x) => x.code); const fixed = autoFixOutline(p).map((x) => x.code); const after = p.outline.map((s) => s.heading + "|" + s.role + "|" + s.target_words);
+    p.outline = [{ id: "w1", heading: "Kohorten", level: 2, target_words: 300, role: "body" }, { id: "w2", heading: "Einleitung", level: 1, target_words: 300, role: "opening" }];
+    const lv = validateOutline(p).map((x) => x.code);
+    p.outline = keep;
+    const types = ["narrative", "scoping", "metaresearch", "theoretical", "ch_intro", "ch_methods", "ch_discussion"].map((ty) => [ty, genreBlock({ type: ty }).length]);
+    const fh = { en: frameHeading({ type: "narrative", lang: "en" }, "conclusion"), de: frameHeading({ type: "narrative", lang: "de" }, "conclusion") };
+    S.settings.conclusionLabel = "Schlussfolgerungen"; fh.de2 = frameHeading({ type: "narrative", lang: "de" }, "conclusion"); S.settings.conclusionLabel = "Fazit";
+    S.settings.commentaryFrame = false; fh.comm = frameHeading({ type: "commentary", lang: "de" }, "opening"); delete S.settings.commentaryFrame; fh.comm2 = frameHeading({ type: "commentary", lang: "de" }, "opening");
+    fh.dfg = frameHeading({ type: "dfg", lang: "de" }, "opening");
+    return { t, f1, fixed, after, lv, types, fh };
+  });
+  ok("L Struktur", "validateOutline meldet ein fehlendes Fazit, eine Einleitung mit 25 % Anteil, doppelte Funktionen und Ebene 2 ohne Ebene 1; die automatische Korrektur behebt Fazit und Anteile", l3.t === 6000 && ["opening_share", "conclusion_missing", "fn_dup"].every((c) => l3.f1.includes(c)) && JSON.stringify(l3.fixed) === JSON.stringify(["fn_dup"]) && /^Einleitung\|opening\|900$/.test(l3.after[0]) && /^Fazit\|conclusion\|180$/.test(l3.after[l3.after.length - 1]) && l3.lv.includes("level") && l3.lv.includes("opening_pos"), JSON.stringify(l3));
+  ok("L Struktur", "genreBlock liefert für narrative, scoping, metaresearch, theoretical, ch_intro, ch_methods und ch_discussion Text; Schlussüberschrift wählbar, für Commentary abschaltbar", l3.types.every(([, n]) => n > 200) && l3.fh.en === "Conclusions" && l3.fh.de === "Fazit" && l3.fh.de2 === "Schlussfolgerungen" && l3.fh.comm === "" && l3.fh.comm2 === "Einleitung" && l3.fh.dfg === "", JSON.stringify({ types: l3.types, fh: l3.fh }));
+  /* outline panel and the warning before writing */
+  const l4 = await page.evaluate(async () => {
+    const p = S.project; Object.assign(p.stages, { konzept: "approved", suche: "approved", screening: "approved", extraktion: "approved", evidenz: "approved" });
+    S.stage = "synthese"; render();
+    const ui = { role: !!document.querySelector("#ol-r-s_o"), ho: !!document.querySelector("#ol-ho-s_b1"), check: !!document.querySelector("#ol-check") };
+    p.outline.find((s) => s.id === "s_o").target_words = 2000; render(); ui.check2 = !!document.querySelector("#ol-check") && !!document.querySelector("#ol-fix");
+    const sel = document.querySelector("#ol-r-s_d"); sel.value = "conclusion"; sel.dispatchEvent(new Event("change")); ui.renamed = p.outline.find((s) => s.id === "s_d").heading; sel.value; const s2 = document.querySelector("#ol-r-s_d"); s2.value = "discussion"; s2.dispatchEvent(new Event("change")); p.outline.find((s) => s.id === "s_d").heading = "Was die Befunde bedeuten";
+    const cb = document.querySelector("#ol-ho-s_l"); cb.checked = true; cb.dispatchEvent(new Event("change")); ui.headingOnly = p.outline.find((s) => s.id === "s_l").headingOnly === true; p.outline.find((s) => s.id === "s_l").headingOnly = false;
+    for (const s of p.outline) S.sections[s.id] && (S.sections[s.id].text = ""); const busy0 = !!S.busy;
+    doWriteAll(); ui.modal = !!document.querySelector("#wa-anyway") && !S.busy;
+    document.querySelector("#wa-fix").click(); ui.fixedShare = p.outline.find((s) => s.id === "s_o").target_words; ui.after = validateOutline(p).map((x) => x.code);
+    return ui;
+  });
+  ok("L Struktur", "Gliederung: Rolle und „nur Überschrift“ je Abschnitt, Befunde als Warnchip mit automatischer Korrektur; „Manuskript schreiben“ warnt vor dem Start", l4.role && l4.ho && !l4.check && l4.check2 && l4.renamed === "Fazit" && l4.headingOnly && l4.modal && l4.fixedShare <= 900 && !l4.after.includes("opening_share"), JSON.stringify(l4));
+  /* transitions after a revision */
+  const l5 = await page.evaluate(async () => {
+    const p = S.project; const ids = ["s_o", "s_l", "s_b1", "s_b2", "s_m", "s_d", "s_c"];
+    for (const id of ids) if (!(S.sections[id] && S.sections[id].text)) setSectionText(id, "Erster Absatz zu " + id + " [@R1].\n\nZweiter Absatz zu " + id + " mit einer Aussage [@R2].\n\nLetzter Absatz zu " + id + " [@R3].", "Test");
+    const sec = p.outline.find((s) => s.id === "s_b1");
+    await reviseCore(sec, "Ersten und letzten Absatz präzisieren.", new AbortController().signal, () => {}, "überarbeitet");
+    const t = { prev: (S.sections.s_l.transition || {}).side, next: (S.sections.s_b2.transition || {}).side, other: !!S.sections.s_m.transition };
+    S.stage = "manuskript"; Object.assign(p.stages, { synthese: "approved" }); render(); t.btn = !!document.querySelector("#tr-s_b2") && !!document.querySelector("#tr-s_l");
+    const before = S.sections.s_b2.text; const paras0 = before.split(/\n\s*\n/);
+    document.querySelector("#tr-s_b2").click(); await new Promise((r) => setTimeout(r, 100));
+    return Object.assign(t, { paras0 });
+  });
+  await idle();
+  const l5b = await page.evaluate(() => { const a = S.sections.s_b2.text.split(/\n\s*\n/); return { paras: a, tr: !!S.sections.s_b2.transition, hist: (S.sections.s_b2.history || [])[0] && S.sections.s_b2.history[0].note }; });
+  const revT = state.calls.filter((c) => c.kind === "revise").pop().prompt;
+  ok("L Struktur", "Nach einer Revision, die ersten und letzten Absatz ändert, erhalten beide Nachbarn den Hinweis „Übergang prüfen“; der Tipp passt nur den betroffenen Absatz an", l5.prev === "end" && l5.next === "start" && !l5.other && l5.btn && !l5b.tr && l5b.paras.length === l5.paras0.length && l5b.paras[0] !== l5.paras0[0] && l5b.paras.slice(1).join("|") === l5.paras0.slice(1).join("|") && /now ends differently\. Adjust this paragraph, the first paragraph of the section/.test(revT) && l5b.hist === "vor Übergangsanpassung",
+    JSON.stringify({ l5: { prev: l5.prev, next: l5.next, other: l5.other, btn: l5.btn }, tr: l5b.tr, n: [l5.paras0.length, l5b.paras.length], hist: l5b.hist }));
+  /* model articles: opening and conclusion moves only for these roles */
+  const l6 = await page.evaluate(() => {
+    const p = S.project; const ma = p.modelArticles || (p.modelArticles = { items: [] }); ma.introMoves = "establish relevance with a key finding → narrow to the gap → state the aim; 4 paragraphs; last paragraph: states the aim"; ma.conclusionMoves = "answer the question → condense two findings → consequences; 3 paragraphs";
+    const so = p.outline.find((s) => s.id === "s_o"), sc = p.outline.find((s) => s.id === "s_c"), sb = p.outline.find((s) => s.id === "s_b1");
+    const o = promptWrite(p, so, buildWriteContext(so)), c = promptWrite(p, sc, buildWriteContext(sc)), b = promptWrite(p, sb, buildWriteContext(sb));
+    const an = promptModelAnalysis(p, { captions: [] }, "text"); const stp = promptStructure(p, [{ title: "M", words: 5000, headings: ["Introduction"], analysis: { sections: [], introMoves: "x → y", conclusionMoves: "z" } }]);
+    delete ma.introMoves; delete ma.conclusionMoves;
+    return { o: /ORIENTATION FOR THE OPENING FROM MODEL ARTICLES[^]*state the aim/.test(o), c: /ORIENTATION FOR THE CONCLUSION FROM MODEL ARTICLES/.test(c), b: /ORIENTATION FOR THE (OPENING|CONCLUSION)/.test(b), an: /"intro_moves": \{"moves": \[string\], "paragraphs": number, "last_paragraph": string\}/.test(an) && /conclusion_moves/.test(an), st: /"intro_moves": string/.test(stp) && /Opening moves: x → y/.test(stp) };
+  });
+  ok("L Struktur", "Vorbildartikel: Züge von Einleitung und Fazit werden ausgewertet, verallgemeinert und nur an diese beiden Rollen gegeben", l6.o && l6.c && !l6.b && l6.an && l6.st, JSON.stringify(l6));
   ok("Regression", "Keine JavaScript-Fehler im gesamten Durchlauf", !errs.length, errs.slice(0, 3).join(" || "));
   const bad = results.filter((r) => !r.ok);
   fs.writeFileSync(path.join(OUT, "results.json"), JSON.stringify({ at: new Date().toISOString(), passed: results.length - bad.length, total: results.length, results, metrics, mock: true }, null, 1));

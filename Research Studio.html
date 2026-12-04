@@ -462,7 +462,7 @@ const FIXED_OUTLINES = {
     { n: "2", de: "Ziele und Arbeitsprogramm", en: "Objectives and work programme", level: 1, head: true },
     { n: "2.1", de: "Voraussichtliche Gesamtdauer des Projekts", en: "Anticipated total duration of the project", level: 2, share: 0.01, own: true, purpose: "Gesamtdauer und beantragter Förderzeitraum, nur nach den Angaben der Antragstellenden." },
     { n: "2.2", de: "Ziele", en: "Objectives", level: 2, share: 0.13, purpose: "Wissenschaftliche Zielsetzung, Fragestellungen und Hypothesen stringent darstellen." },
-    { n: "2.3", de: "Arbeitsprogramm inkl. vorgesehener Untersuchungsmethoden", en: "Work programme incl. proposed research methods", level: 2, share: 0.40, purpose: "Geplantes Vorgehen im Antragszeitraum, Methoden, Arbeitspakete und Zeitplan so genau, dass die Durchführbarkeit beurteilt werden kann." },
+    { n: "2.3", de: "Arbeitsprogramm inkl. vorgesehener Untersuchungsmethoden", en: "Work programme incl. proposed research methods", level: 2, role: "methods", share: 0.40, purpose: "Geplantes Vorgehen im Antragszeitraum, Methoden, Arbeitspakete und Zeitplan so genau, dass die Durchführbarkeit beurteilt werden kann." },
     { n: "2.4", de: "Umgang mit Forschungsdaten", en: "Handling of research data", level: 2, share: 0.06, own: true, purpose: "Welche Daten entstehen, wie sie dokumentiert, gesichert, archiviert und nachnutzbar gemacht werden." },
     { n: "2.5", de: "Relevanz von Geschlecht und/oder Diversität im Forschungsvorhaben", en: "Relevance of sex, gender and/or diversity in the research project", level: 2, share: 0.04, purpose: "Bedeutung von Geschlecht und Diversität für Fragestellung, Methoden und Stichprobe." },
     { n: "3", de: "Projekt- und themenbezogenes Literaturverzeichnis", en: "Project- and subject-related list of publications", level: 1, head: true, refs: true },
@@ -504,6 +504,24 @@ const FIXED_OUTLINES = {
 const CORE_DEFAULTS = { commentary: [12, 15], policy_brief: [20, 25], perspective: [25, 40], essay: [25, 40], methnote: [20, 30], protocol: [25, 40], theoretical: [40, 70], narrative: [50, 80], book_chapter: [50, 80], dfg: [40, 60], ch_intro: [35, 50], ch_methods: [15, 25], ch_discussion: [40, 60], scoping: [40, 0], metaresearch: [40, 0], systematic: [40, 0] };
 const AGGREGATE_TYPES = new Set(["scoping", "metaresearch", "systematic"]);
 for (const [k, [m, t]] of Object.entries(CORE_DEFAULTS)) if (TYPES[k]) Object.assign(TYPES[k], { maxCore: m, refTarget: t || null });
+/* v2.5: genre conventions for the formats that had none */
+const GENRE_TEXTS = {
+  narrative: { write: "Write a critical, argumentative synthesis for readers of the target journal. The introduction justifies why the topic matters for this readership and states concrete aims or questions. Describe the literature basis briefly. Organise the body by themes or argumentative steps, never study by study. Weigh each finding by design and rigour, name the level of evidence and make contradictions explicit with methodological explanations. The discussion states what the synthesis adds, its limits and concrete research needs. The conclusion answers the aims.",
+    outline: "- Introduction: relevance for the readership, gap and concrete aims (10 to 15%)\n- Literature basis (up to 5%)\n- Three to five thematic or argumentative steps, each weighing the evidence (55 to 65%)\n- Discussion: contradictions, contribution, limits, research needs (15 to 20%)\n- Conclusion: answer to the aims and priorities (5 to 8%)" },
+  scoping: { write: "Follow the JBI methodology and report per PRISMA-ScR. The introduction states the rationale and the objectives with the PCC elements. Methods report eligibility, sources, search, selection, charting and synthesis as actually done. Results describe the selection and the characteristics of the sources and map the evidence by the categories of the objectives, with counts from the charting table; cite groups of studies, not each study. The discussion summarises the evidence map, names gaps as gaps in the evidence base and states limitations. Conclusions follow the objectives and give no judgement of effectiveness.",
+    outline: "- Introduction: rationale and objectives (10 to 12%)\n- Methods: protocol, eligibility, sources and search, selection, charting, synthesis (20 to 25%)\n- Results: selection, characteristics of sources, evidence map by objective (35 to 40%)\n- Discussion: summary of evidence, gaps, limitations (20%)\n- Conclusions (5%)" },
+  metaresearch: { write: "State which design, conduct or reporting features are assessed and why they matter for the field. Methods define the sample of studies, the assessment items and how they were coded, as actually done. Results report frequencies and patterns with counts and proportions from the app's data. The discussion explains the patterns, compares them with earlier meta-research and derives concrete implications for research practice, reporting and funders. Conclusions answer the objectives.",
+    outline: "- Introduction: problem in research practice and objectives (12%)\n- Methods: sample of studies, assessment items, coding (20%)\n- Results: frequencies and patterns (35%)\n- Discussion: explanation, comparison, implications for research practice (25%)\n- Conclusions (8%)" },
+  theoretical: { write: "Develop an argument or conceptual model from the literature. The introduction names the theoretical problem and the claim of the article. Each body section establishes one proposition from the evidence and shows how it connects to the others. Separate established findings from the authors' propositions. State boundary conditions and how the model could be tested. The conclusion restates the model in condensed form and names the first test it implies.",
+    outline: "- Introduction: theoretical problem and claim (12%)\n- Concepts and definitions (12%)\n- Propositions in two to four steps (45%)\n- Integrated model and boundary conditions (16%)\n- Testable implications and conclusion (15%)" },
+  ch_intro: { write: "Write the introduction chapter of the author's own study as a funnel. Start with the relevance of the problem, present the state of research only as far as it leads to the gap, state the gap precisely and end with the aims, research questions or hypotheses of the author's study as given in the author's chapters. Do not report the author's results.",
+    outline: "- Relevance of the problem (15%)\n- State of research in two to four steps (55%)\n- Research gap (15%)\n- Aims, questions or hypotheses of the study (15%)" },
+  ch_methods: { write: "Report the author's procedures completely and accurately in the order of the reporting standard named by the method check. Use the past tense for completed procedures. Report only what the study details contain; mark missing essentials with [Angabe fehlt]. Cite methodological sources only for instruments, analysis approaches and reporting guidelines.",
+    outline: "- Design and setting\n- Participants and sampling\n- Instruments or materials\n- Procedure\n- Data analysis\n- Ethics" },
+  ch_discussion: { write: "Interpret the author's own findings against the literature. Open with the main finding in one paragraph that answers the research question. Discuss each key finding in its own section: what it confirms, what it contradicts and the plausible explanation. Then the strengths and limitations of the author's study, implications for practice and research, and a short conclusion. Do not repeat results in detail.",
+    outline: "- Main finding and answer to the research question (10%)\n- Key findings against the literature, one section each (50%)\n- Strengths and limitations (15%)\n- Implications for practice and research (15%)\n- Conclusion (10%)" },
+};
+for (const [k, v] of Object.entries(GENRE_TEXTS)) if (TYPES[k]) { if (!TYPES[k].write) TYPES[k].write = v.write; if (!TYPES[k].outline) TYPES[k].outline = v.outline; }
 const fixedOutlineOf = (p) => FIXED_OUTLINES[typeInfo(p.type).fixed] || null;
 const secHeadOnly = (sec) => !!(sec && sec.headingOnly);
 const secIsEmpty = (sec) => !secHeadOnly(sec) && !(S.sections[sec.id] && S.sections[sec.id].text);
@@ -2202,7 +2220,152 @@ function clarityBlock() {
   return L.join("\n");
 }
 const ANTI_GENERIC = "NO GENERIC FILLER: Every sentence carries information about the topic. Do not write sentences that only announce, summarise or evaluate the text itself (\"This section discusses\", \"As mentioned above\", \"It is important to note that\", \"Zusammenfassend lässt sich sagen\", \"Es ist wichtig zu betonen\"). Do not use stock phrases (\"plays a crucial role\", \"a growing body of literature\", \"sheds light on\", \"multifaceted\", \"in the realm of\", \"spielt eine zentrale Rolle\", \"vielschichtig\", \"von zentraler Bedeutung\"), groups of three chosen for rhythm, rhetorical questions, or a closing sentence that restates the paragraph. Do not hedge the same statement twice.";
-const COHERENCE_RULES = "COHERENCE: The section follows one line of argument. Each paragraph takes up a term or a result of the paragraph before it and adds one step; name the logical relation (cause, contrast, condition, consequence). Do not repeat a point that this section or an earlier section has already made; refer back to it in a subordinate clause at most. The first paragraph connects to the end of the preceding section. The last paragraph ends where the following section can begin, without announcing that section.";
+/* ---- v2.5: roles of the sections. Opening and conclusion frame the manuscript and follow other rules than the body. ---- */
+const ROLE_RULES = {
+  opening: "ROLE OF THIS SECTION: opening of the manuscript. Lead the reader in a funnel from the subject to the aim. (1) Establish the subject and why it matters now, with one or two cited key findings; begin with the subject itself, not with a general statement about the field. (2) Present the state of knowledge only as far as it justifies the gap. (3) Name the unresolved problem or gap precisely. (4) The last paragraph states the aim, the research question or the thesis explicitly. This aim statement is required and is not a forbidden announcement. Add one sentence on the structure of the manuscript only if articles in the target journal do so. Do not anticipate findings of later sections. There is no preceding section; do not connect to one.",
+  conclusion: "ROLE OF THIS SECTION: conclusion of the manuscript. Close the argument. (1) Answer the research question stated in the opening in one or two sentences, using its key terms. (2) Condense the two or three findings that carry the argument in new, compressed wording; do not copy sentences. Recapitulating these findings is the purpose of this section and does not count as repetition. (3) State the contribution and the condition under which it holds in one sentence. (4) Derive at most three prioritised, concrete consequences for research or practice. (5) End with one sentence that states the significance beyond the single findings, without pathos. Add no new findings, no new sources and no detailed limitations. There is no following section; the last paragraph closes the manuscript.",
+  discussion: "ROLE OF THIS SECTION: discussion. Interpret the findings presented earlier against the wider literature, explain contradictions, and state the contribution and the limits of the evidence and of the argument. Do not restate results paragraph by paragraph.",
+  lead_in: "ROLE OF THIS SECTION: lead-in to the sub-sections that follow. In two or three sentences, state the claim this part of the manuscript develops and how its sub-sections build it. Do not anticipate their evidence and do not list their headings.",
+};
+const ANTI_GENERIC_FRAME = " Exceptions: the aim statement at the end of the opening section and the condensed recapitulation in the conclusion are required and do not count as announcements or summaries.";
+const isFrameRole = (r) => r === "opening" || r === "conclusion";
+const antiGeneric = (sec) => ANTI_GENERIC + (sec && isFrameRole(secRole(S.project, sec)) ? ANTI_GENERIC_FRAME : "");
+/* nearest preceding section with its own text */
+function prevWritten(sec) { const O = (S.project && S.project.outline) || []; let i = O.findIndex((x) => x.id === sec.id) - 1; while (i >= 0 && !isWritable(O[i])) i--; return i >= 0 && secText(O[i]).trim() ? O[i] : null; }
+function coherenceRules(sec) {
+  const r = secRole(S.project, sec);
+  return ["COHERENCE: The section follows one line of argument. Each paragraph takes up a term or a result of the paragraph before it and adds one step; name the logical relation (cause, contrast, condition, consequence). Do not repeat a point that this section or an earlier section has already made; refer back to it in a subordinate clause at most.",
+    r !== "opening" && prevWritten(sec) ? "The first paragraph connects to the end of the preceding section." : "",
+    r !== "conclusion" ? "The last paragraph ends where the following section can begin, without announcing that section." : ""].filter(Boolean).join(" ");
+}
+const CONCLUSION_CITE = "- Cite only keys that the other sections already cite. Introduce no new source and no new finding.";
+const citationRules = (sec) => sec && secRole(S.project, sec) === "conclusion" ? CITATION_RULES.replace("\nOUTPUT FORMAT:", "\n" + CONCLUSION_CITE + "\nOUTPUT FORMAT:") : CITATION_RULES;
+/* parts of the argument plan each role carries when the synthesis assigns none (field "owns") */
+const ROLE_OWNS = { opening: ["established", "problem", "question", "thesis"], body: ["support", "counter"], methods: [], discussion: ["contribution", "limitations"], conclusion: ["question", "implications"], lead_in: [] };
+/* writing order: the body first, the frame afterwards, so that the opening promises what the body delivers */
+const ROLE_ORDER = { body: 0, methods: 0, discussion: 1, conclusion: 2, opening: 3, lead_in: 4 };
+const ownsOf = (p, sec) => { const v = arr(sec && sec.owns).filter((k) => ARG_FIELDS.some(([f]) => f === k)); return v.length ? v : ROLE_OWNS[secRole(p, sec)] || []; };
+/* which frame sections a format has: articles open and conclude; the DFG template, the introduction and the methods chapter have no manuscript frame; the discussion chapter ends with a conclusion */
+function frameOf(p) {
+  if (!p || fixedOutlineOf(p) || p.type === "ch_intro" || p.type === "ch_methods") return { opening: false, conclusion: false };
+  if (p.type === "ch_discussion") return { opening: false, conclusion: true };
+  return { opening: true, conclusion: true };
+}
+function frameHeading(p, role) {
+  if (!frameOf(p)[role]) return "";
+  if (p.type === "commentary" && S.settings && S.settings.commentaryFrame === false) return "";
+  const de = p.lang === "de";
+  if (role === "opening") return de ? "Einleitung" : "Introduction";
+  return de ? ((S.settings && S.settings.conclusionLabel) === "Schlussfolgerungen" ? "Schlussfolgerungen" : "Fazit") : "Conclusions";
+}
+/* role from position, sub-sections and heading; used for outlines without roles (earlier versions, own sections) */
+function defaultRole(p, s) {
+  const O = (p && p.outline) || []; const W = O.filter(isWritable);
+  if (!s || !W.length) return "body";
+  if (p.type === "ch_methods") return "methods";
+  const fr = frameOf(p);
+  if (fr.opening && W[0].id === s.id) return "opening";
+  if (fr.conclusion && W.length > 1 && W[W.length - 1].id === s.id) return "conclusion";
+  const i = O.findIndex((x) => x.id === s.id);
+  if ((s.level || 1) === 1 && i >= 0 && O[i + 1] && O[i + 1].level === 2) return "lead_in";
+  if (METHODS_HEAD_RE.test(s.heading || "")) return "methods";
+  return p.type === "ch_discussion" ? "discussion" : "body";
+}
+/* distributes delta words over the sections in proportion to their targets (steps of ten, at least 50 words each) */
+function spreadWords(list, delta) {
+  if (!list.length || !delta) return; const sum = list.reduce((a, s) => a + (Number(s.target_words) || 0), 0) || list.length;
+  for (const s of list) s.target_words = Math.max(50, Math.round(((Number(s.target_words) || 0) + delta * ((Number(s.target_words) || 1) / sum)) / 10) * 10);
+}
+/* Without "Arbeitsablauf beschreiben" the methods section of an article states the literature basis in three sentences; its word
+   target falls to METHODS_BRIEF words and the freed words go to the body (results or main part). Reversible. */
+const METHODS_BRIEF = 120;
+function rebalanceMethods(p) {
+  const t = typeInfo(p.type); const O = p.outline || [];
+  for (const s of O) { if (s.methodsBonus) { s.target_words = Math.max(50, (Number(s.target_words) || 0) - s.methodsBonus); delete s.methodsBonus; } if (s.fullTarget) { s.target_words = s.fullTarget; delete s.fullTarget; } }
+  if (p.describeWorkflow || t.kind !== "article" || t.plan || fixedOutlineOf(p)) return;
+  const M = O.filter((s) => isWritable(s) && secRole(p, s) === "methods" && (Number(s.target_words) || 0) > METHODS_BRIEF);
+  let B = O.filter((s) => isWritable(s) && secRole(p, s) === "body"); if (!B.length) B = O.filter((s) => isWritable(s) && secRole(p, s) === "discussion");
+  if (!M.length || !B.length) return;
+  let freed = 0; for (const s of M) { s.fullTarget = Number(s.target_words); freed += s.fullTarget - METHODS_BRIEF; s.target_words = METHODS_BRIEF; }
+  const sum = B.reduce((a, s) => a + (Number(s.target_words) || 0), 0) || B.length;
+  for (const s of B) { const add = Math.round(freed * (Number(s.target_words) || 1) / sum / 10) * 10; s.target_words = (Number(s.target_words) || 0) + add; s.methodsBonus = add; }
+}
+/* after a new outline: valid roles, lead-in sections of 40 to 80 words, conventional frame headings, brief methods section */
+function normalizeRoles(p) {
+  const O = p.outline || [];
+  O.forEach((s, i) => {
+    if (!SEC_ROLES[s.role]) s.role = "";
+    if (isWritable(s) && (s.level || 1) === 1 && O[i + 1] && O[i + 1].level === 2 && !isFrameRole(s.role)) s.role = "lead_in";
+  });
+  for (const s of O) if (isWritable(s) && !s.role) s.role = defaultRole(p, s);
+  O.forEach((s, i) => {
+    if (s.role !== "lead_in" || !isWritable(s)) return;
+    const cur = Number(s.target_words) || 0; if (cur >= 40 && cur <= 80) return;
+    s.target_words = 60; const subs = []; for (let j = i + 1; j < O.length && O[j].level === 2; j++) if (isWritable(O[j])) subs.push(O[j]);
+    spreadWords(subs, cur - 60);
+  });
+  for (const s of O) if (isWritable(s) && isFrameRole(s.role)) { const fh = frameHeading(p, s.role); if (fh) s.heading = fh; }
+  rebalanceMethods(p);
+}
+/* 3.9: checks of the outline before writing */
+function validateOutline(p) {
+  const O = p.outline || []; const W = O.filter(isWritable); const out = []; if (!W.length) return out;
+  const fr = frameOf(p); const tw = targetWords(p) || 1; const R = W.map((s) => secRole(p, s));
+  const pct = (s) => Math.round((Number(s.target_words) || 0) / tw * 100);
+  if (fr.opening) {
+    const n = R.filter((r) => r === "opening").length;
+    if (!n) out.push({ code: "opening_missing", de: "Es fehlt eine Einleitung an erster Stelle." });
+    else if (n > 1) out.push({ code: "opening_many", de: n + " Abschnitte haben die Rolle Einleitung." });
+    else if (R[0] !== "opening") out.push({ code: "opening_pos", de: "Die Einleitung steht nicht an erster Stelle." });
+    const s = W[R.indexOf("opening")]; if (s && (pct(s) < 8 || pct(s) > 15)) out.push({ code: "opening_share", de: "Die Einleitung hat " + pct(s) + " % des Wortziels (vorgesehen 8 bis 15 %)." });
+  }
+  if (fr.conclusion) {
+    const n = R.filter((r) => r === "conclusion").length;
+    if (!n) out.push({ code: "conclusion_missing", de: "Es fehlt ein Fazit an letzter Stelle." });
+    else if (n > 1) out.push({ code: "conclusion_many", de: n + " Abschnitte haben die Rolle Fazit." });
+    else if (R[R.length - 1] !== "conclusion") out.push({ code: "conclusion_pos", de: "Das Fazit steht nicht an letzter Stelle." });
+    const s = W[R.lastIndexOf("conclusion")]; if (s && (pct(s) < 3 || pct(s) > 8)) out.push({ code: "conclusion_share", de: "Das Fazit hat " + pct(s) + " % des Wortziels (vorgesehen 3 bis 8 %)." });
+  }
+  const seen = new Map();
+  for (const s of W) { const f = normTitle(s.fn || ""); if (!f) continue; if (seen.has(f)) out.push({ code: "fn_dup", de: "„" + seen.get(f) + "“ und „" + s.heading + "“ haben dieselbe argumentative Funktion." }); else seen.set(f, s.heading); }
+  let l1 = false; for (const s of O) { if ((s.level || 1) === 1) l1 = true; else if (!l1) out.push({ code: "level", de: "„" + s.heading + "“ steht auf Ebene 2 ohne übergeordneten Abschnitt der Ebene 1." }); }
+  return out;
+}
+/* corrects what can be corrected without judgement: level, position and number of the frame sections, their shares; the body sections absorb the difference */
+function autoFixOutline(p) {
+  const O = p.outline || (p.outline = []); const fr = frameOf(p); const tw = targetWords(p);
+  let l1 = false; for (const s of O) { if ((s.level || 1) === 1) l1 = true; else if (!l1) s.level = 1; }
+  const W = () => O.filter(isWritable); const lastW = () => O.map(isWritable).lastIndexOf(true);
+  let o = null, c = null;
+  if (fr.opening && W().length) {
+    const ops = W().filter((s) => secRole(p, s) === "opening"); o = ops[0] || W()[0];
+    ops.slice(1).forEach((s) => { s.role = "body"; });
+    o.role = "opening"; o.level = 1; O.splice(O.indexOf(o), 1); O.unshift(o);
+    const fh = frameHeading(p, "opening"); if (fh) o.heading = fh;
+  }
+  if (fr.conclusion && W().length) {
+    const cs = W().filter((s) => s !== o && secRole(p, s) === "conclusion"); c = cs[0] || null;
+    cs.slice(1).forEach((s) => { s.role = "body"; });
+    if (!c) { c = { id: "s_" + uid(), heading: frameHeading(p, "conclusion") || (p.lang === "de" ? "Fazit" : "Conclusions"), level: 1, purpose_de: "Beantwortet die Forschungsfrage, verdichtet die tragenden Befunde und leitet höchstens drei Konsequenzen ab.", fn: "close the argument: answer the question, condense the carrying findings and derive the consequences", target_words: 50, keys: [], role: "conclusion" }; O.splice(lastW() + 1, 0, c); }
+    else { O.splice(O.indexOf(c), 1); O.splice(lastW() + 1, 0, c); }
+    c.role = "conclusion"; c.level = 1; const fh = frameHeading(p, "conclusion"); if (fh) c.heading = fh;
+  }
+  let delta = 0;
+  const fit = (s, lo, hi) => { if (!s) return; const cur = Number(s.target_words) || 0; const want = Math.max(50, Math.min(Math.max(cur, Math.ceil(tw * lo / 10) * 10), Math.floor(tw * hi / 10) * 10)); delta += want - cur; s.target_words = want; };
+  fit(o, 0.08, 0.15); fit(c, 0.03, 0.08);
+  let B = W().filter((s) => secRole(p, s) === "body"); if (!B.length) B = W().filter((s) => !isFrameRole(secRole(p, s)));
+  spreadWords(B, -delta);
+  logEvent("Gliederung automatisch korrigiert");
+  return validateOutline(p);
+}
+/* 3.12: opening and conclusion moves of the model articles, only for these two roles */
+function frameOrientation(p, sec) {
+  const r = secRole(p, sec); if (!isFrameRole(r)) return "";
+  const ma = p.modelArticles || {}; const k = r === "opening" ? "introMoves" : "conclusionMoves";
+  const txt = ma[k] || (ma.items || []).map((m) => m.analysis && m.analysis[k]).filter(Boolean).slice(0, 2).join("\n- ");
+  return txt ? "ORIENTATION FOR THE " + (r === "opening" ? "OPENING" : "CONCLUSION") + " FROM MODEL ARTICLES (sequence of moves, number of paragraphs, function of the last paragraph; take the manner only, never the content or the wording):\n- " + txt : "";
+}
+const movesText = (x) => x && typeof x === "object" ? [arr(x.moves).map(str).filter(Boolean).join(" → "), Number(x.paragraphs) ? Number(x.paragraphs) + " paragraphs" : "", x.last_paragraph ? "last paragraph: " + str(x.last_paragraph) : ""].filter(Boolean).join("; ") : str(x);
 function modelOrientation(p) {
   const ma = p.modelArticles || {}; const up = (ma.items || []).filter((m) => m.source === "upload" && m.analysis && m.analysis.argument);
   if (!ma.argument && !up.length) return "";
@@ -2363,10 +2526,18 @@ function promptSynthesis(p, included, extra) {
     "- contradictions: where findings diverge, with plausible methodological explanations.",
     "- gaps: concrete evidence gaps (populations, designs, outcomes, settings).",
     "- research_gap_statement: one argumentative paragraph in " + langName(p) + " that motivates the manuscript, with citations.",
-    "- outline: the sections in order, consistent with the reporting conventions of the article type. Headings are specific to this manuscript: each names the claim, concept or finding the section develops, so that the sequence of headings alone shows the line of argument (e.g. \"Exclusion criteria as a source of sampling bias\" rather than \"Why this matters now\" or \"Evidence\"). Never use generic template labels; use conventional headings (Introduction, Methods, Results, Discussion, Conclusion) only where the article type or the journal requires them" + (isCh ? ", limited to this chapter (its sub-sections)" : "") + "; heading in " + langName(p) + ", level 1 or 2, purpose_de (German, one sentence), function (the argumentative function of the section within the argument plan, one sentence in English, distinct from every other section), target_words (summing to about " + total + "), keys (records most relevant to that section). Do not include Abstract or References as sections.",
+    "- outline: the sections in order, consistent with the reporting conventions of the article type. Headings are specific to this manuscript: each names the claim, concept or finding the section develops, so that the sequence of headings alone shows the line of argument (e.g. \"Exclusion criteria as a source of sampling bias\" rather than \"Why this matters now\" or \"Evidence\"). Never use generic template labels; use conventional headings (Introduction, Methods, Results, Discussion, Conclusion) only where the article type or the journal requires them" + (isCh ? ", limited to this chapter (its sub-sections)" : "") + "; heading in " + langName(p) + ", level 1 or 2, purpose_de (German, one sentence), function (the argumentative function of the section within the argument plan, one sentence in English, distinct from every other section), target_words (summing to about " + total + "), keys (records most relevant to that section), role (one of \"opening\", \"body\", \"methods\", \"discussion\", \"conclusion\", \"lead_in\"), owns (the parts of the argument plan the section carries: a subset of " + ARG_FIELDS.map(([k]) => k).join(", ") + "; typically the opening carries established, problem, question and thesis, the body support and counter, the discussion contribution and limitations, the conclusion the answer to the question and the implications). Do not include Abstract or References as sections." + outlineFrameRule(p),
     "- journals: " + (p.journal ? "assess the fit with the target journal and name one alternative" : "two realistic target journals") + " that you are certain exist, each with why_de (German).",
-    'Reply with only JSON: {"themes": [{"title": string, "summary": string, "keys": [string]}], "contradictions": [{"text": string, "keys": [string]}], "gaps": [{"text": string, "keys": [string]}], "research_gap_statement": string, "argument": {"established": [{"text": string, "keys": [string]}], "problem": string, "question": string, "thesis": string, "support": [{"text": string, "keys": [string]}], "counter": [{"text": string, "keys": [string]}], "contribution": string, "implications": string, "limitations": string}, "terms": [{"term": string, "abbr": string, "definition": string}], "outline": [{"heading": string, "level": 1|2, "purpose_de": string, "function": string, "target_words": number, "keys": [string]}], "journals": [{"name": string, "why_de": string}], "notes_de": string (German, max 80 words)}',
+    'Reply with only JSON: {"themes": [{"title": string, "summary": string, "keys": [string]}], "contradictions": [{"text": string, "keys": [string]}], "gaps": [{"text": string, "keys": [string]}], "research_gap_statement": string, "argument": {"established": [{"text": string, "keys": [string]}], "problem": string, "question": string, "thesis": string, "support": [{"text": string, "keys": [string]}], "counter": [{"text": string, "keys": [string]}], "contribution": string, "implications": string, "limitations": string}, "terms": [{"term": string, "abbr": string, "definition": string}], "outline": [{"heading": string, "level": 1|2, "purpose_de": string, "function": string, "target_words": number, "keys": [string], "role": string, "owns": [string]}], "journals": [{"name": string, "why_de": string}], "notes_de": string (German, max 80 words)}',
   ].filter(Boolean).join("\n\n");
+}
+function outlineFrameRule(p) {
+  const fr = frameOf(p); const L = []; const ho = frameHeading(p, "opening"), hc = frameHeading(p, "conclusion");
+  if (fr.opening) L.push("The first section has the role \"opening\"" + (ho ? " and the heading \"" + ho + "\"" : "") + " and takes 8 to 15 percent of the words.");
+  if (fr.conclusion) L.push("The last section has the role \"conclusion\"" + (hc ? " and the heading \"" + hc + "\"" : "") + " and takes 3 to 8 percent of the words.");
+  if (ho || hc) L.push("These frame headings are conventional by design; every other heading stays specific to this manuscript.");
+  L.push("A level-1 section followed by level-2 sub-sections has the role \"lead_in\" and 40 to 80 words. A section that reports how the literature or the data were obtained has the role \"methods\". No two sections share the same function.");
+  return " " + L.join(" ");
 }
 function promptMethodsOutline(p) {
   const m = p.methodSpec || {};
@@ -2386,13 +2557,13 @@ function promptStructure(p, models) {
     const a = m.analysis;
     return "=== Model " + (i + 1) + ": " + m.title + " (" + m.words + " words" + (m.source === "upload" ? "; uploaded by the author" : "") + ")\n"
       + (a && (a.sections || []).length ? "Sections (share of the main text; function in the argument):\n" + a.sections.map((s) => (s.level === 2 ? "  - " : "- ") + s.heading + " (" + Math.round((s.share || 0) * 100) + "%)" + (s.role ? ": " + s.role : "")).join("\n") : "Candidate heading lines:\n" + m.headings.join("\n"))
-      + (a && a.argument ? "\nLine of argument: " + a.argument : "")
+      + (a && a.argument ? "\nLine of argument: " + a.argument : "") + (a && a.introMoves ? "\nOpening moves: " + a.introMoves : "") + (a && a.conclusionMoves ? "\nConclusion moves: " + a.conclusionMoves : "")
       + ((m.captions || []).length ? "\nTables and figures (" + (m.tables || 0) + " tables, " + (m.figures || 0) + " figures):\n" + m.captions.slice(0, 12).map((c) => "- " + c).join("\n") : (m.words ? "\nTables and figures: none detected" : ""));
   };
   return [
-    "TASK: Derive the conventions of the genre from these published model articles (article type: " + typeInfo(p.type).en + "): the typical order of sections, the function of each section in the argument, the approximate distribution of words and the typical use of tables and figures. For each article you get its title, its length, its sections or candidate heading lines and the captions of its tables and figures. Generalise across the articles; do not reproduce the headings of a single article.",
+    "TASK: Derive the conventions of the genre from these published model articles (article type: " + typeInfo(p.type).en + "): the typical order of sections, the function of each section in the argument, the approximate distribution of words and the typical use of tables and figures. For each article you get its title, its length, its sections or candidate heading lines and the captions of its tables and figures. Generalise across the articles; do not reproduce the headings of a single article. Where opening and conclusion moves are given, generalise them as well.",
     models.map(one).join("\n\n"),
-    'Reply with only JSON: {"structure": [{"heading": string (English, generic), "level": 1|2, "share": number (approximate share of the main text, 0 to 1), "notes": string (function of the section in the argument, max 25 words)}], "argument_de": string (German, max 70 words: how these articles build their argument from opening to conclusion), "visuals_de": string (German, max 50 words: which tables and figures such articles typically contain and what for), "summary_de": string (German, max 80 words)}',
+    'Reply with only JSON: {"structure": [{"heading": string (English, generic), "level": 1|2, "share": number (approximate share of the main text, 0 to 1), "notes": string (function of the section in the argument, max 25 words)}], "argument_de": string (German, max 70 words: how these articles build their argument from opening to conclusion), "visuals_de": string (German, max 50 words: which tables and figures such articles typically contain and what for), "intro_moves": string (English, max 60 words: typical sequence of moves of the opening, its number of paragraphs and the function of its last paragraph; empty if no moves are given), "conclusion_moves": string (the same for the conclusion), "summary_de": string (German, max 80 words)}',
   ].join("\n\n");
 }
 function promptModelAnalysis(p, m, text) {
@@ -2401,9 +2572,10 @@ function promptModelAnalysis(p, m, text) {
     "- title: the title of the article as printed.",
     "- sections: the real section headings of the main text in their order, copied exactly as printed (so that the app can locate them), with level 1 or 2, and \"role\": the function of the section in the argument (max 20 words, English). Leave out abstract, references, acknowledgements and supplementary material.",
     "- argument: how the article builds its argument from opening to conclusion (max 80 words, English).",
+    "- intro_moves and conclusion_moves: for the opening section and for the concluding section, the sequence of rhetorical moves (e.g. \"establish relevance with a key finding\", \"narrow to the gap\", \"state the aim\"), the number of paragraphs and the function of the last paragraph. Describe the moves, never the content.",
     (m.captions || []).length ? "CAPTIONS DETECTED BY THE APP:\n" + m.captions.map((c) => "- " + c).join("\n") : "",
     "ARTICLE TEXT (extracted from the file; line breaks may be irregular):\n" + text,
-    'Reply with only JSON: {"title": string, "sections": [{"heading": string, "level": 1|2, "role": string}], "argument": string}',
+    'Reply with only JSON: {"title": string, "sections": [{"heading": string, "level": 1|2, "role": string}], "argument": string, "intro_moves": {"moves": [string], "paragraphs": number, "last_paragraph": string}, "conclusion_moves": {"moves": [string], "paragraphs": number, "last_paragraph": string}}',
   ].filter(Boolean).join("\n\n");
 }
 function promptWrite(p, sec, ctxExtra) {
@@ -2416,10 +2588,11 @@ function promptWrite(p, sec, ctxExtra) {
     syn.research_gap_statement ? "RESEARCH GAP STATEMENT:\n" + syn.research_gap_statement : "",
   ].filter(Boolean).join("\n") : "";
   const t = typeInfo(p.type);
-  const isMethodsSec = /method|methodik|methode|vorgehen|search strategy|suchstrategie/i.test(sec.heading) && t.kind === "article" && !t.plan;
+  const role = secRole(p, sec);
+  const isMethodsSec = t.kind === "article" && !t.plan && (SEC_ROLES[sec.role] ? sec.role === "methods" : METHODS_HEAD_RE.test(sec.heading || ""));
   const target = secTarget(sec); const limit = secLimit(sec);
-  return [ctxBlock(p), genreBlock(p), styleBlock(), clarityBlock(), ANTI_GENERIC, COHERENCE_RULES, EPISTEMIC_RULES, CITATION_RULES,
-    argumentBlock(p, sec), glossaryBlock(p),
+  return [ctxBlock(p), genreBlock(p), styleBlock(), clarityBlock(), antiGeneric(sec), coherenceRules(sec), EPISTEMIC_RULES, citationRules(sec),
+    argumentBlock(p, sec), ROLE_RULES[role] || "", glossaryBlock(p),
     "MANUSCRIPT OUTLINE (for orientation; write only the requested section):\n" + outline,
     synTxt ? "APPROVED SYNTHESIS:\n" + synTxt : "",
     findingsBlock(p),
@@ -2429,19 +2602,19 @@ function promptWrite(p, sec, ctxExtra) {
 
     visualsBlock(p),
     ctxExtra.chapters ? "EXCERPTS FROM THE AUTHOR'S OWN CHAPTERS:\n" + ctxExtra.chapters : "",
-    ctxExtra.written ? "ALREADY WRITTEN SECTIONS, topic sentence of each paragraph (do not repeat their content; connect to them):\n" + ctxExtra.written : "",
+    ctxExtra.written ? (isFrameRole(role) ? "ALREADY WRITTEN SECTIONS (topic sentence of each paragraph and, in full, the last paragraph, where the interim conclusion usually stands; " + (role === "opening" ? "the opening leads to what these sections deliver without anticipating their findings" : "the conclusion condenses what these sections established") + "):\n" : "ALREADY WRITTEN SECTIONS, topic sentence of each paragraph (do not repeat their content; connect to them):\n") + ctxExtra.written : "",
     neighbourBlock(ctxExtra.neighbours),
     ctxExtra.grade || "", ctxExtra.ledger || "",
     "SOURCES:\n" + (ctxExtra.sources || "(none)"),
     sec.own ? "THIS SECTION REPORTS THE APPLICANT'S OWN FACTS. Write it only from THE AUTHOR'S STUDY DETAILS. Do not cite literature and do not add anything the details do not contain. If the details say nothing on this section, write the single sentence \"[Angabe fehlt]\" and stop." : "",
-    modelOrientation(p),
+    modelOrientation(p), frameOrientation(p, sec),
     "TASK: Write the section \"" + sec.heading + "\" in " + langName(p) + ". Purpose: " + (sec.purpose_de || "") + (sec.keys && sec.keys.length ? ". Prioritise these sources: " + sec.keys.join(", ") : "") + ". Start directly with the text; do not repeat the section heading.",
     "WORD BUDGET (binding): about " + target + " words and never more than " + limit + " words. Meet the budget by selecting what the argument needs. Do not compress into telegraphic style and do not pad a section whose content is complete.",
   ].filter(Boolean).join("\n\n");
 }
 function promptRevise(p, sec, text, instructions, sources, o = {}) {
   const w = words(text); const budget = o.budget || Math.max(w, secLimit(sec)); const aim = Math.max(30, Math.round(budget * 0.96));
-  return [ctxBlock(p), genreBlock(p), styleBlock(), clarityBlock(), ANTI_GENERIC, EPISTEMIC_RULES, CITATION_RULES, argumentBlock(p, sec), glossaryBlock(p),
+  return [ctxBlock(p), genreBlock(p), styleBlock(), clarityBlock(), antiGeneric(sec), EPISTEMIC_RULES, citationRules(sec), argumentBlock(p, sec), glossaryBlock(p),
     "SOURCES:\n" + (sources || "(none)"),
     neighbourBlock(o.neighbours),
     "CURRENT TEXT OF THE SECTION \"" + sec.heading + "\":\n<<<\n" + text + "\n>>>",
@@ -2455,7 +2628,7 @@ function promptRevise(p, sec, text, instructions, sources, o = {}) {
 }
 function promptCondense(p, sec, text, budget, hint) {
   const w = words(text); const aim = Math.max(30, Math.round(budget * 0.95));
-  return [ctxBlock(p), styleBlock(), clarityBlock(), ANTI_GENERIC,
+  return [ctxBlock(p), styleBlock(), clarityBlock(), antiGeneric(sec),
     "CURRENT TEXT OF THE SECTION \"" + sec.heading + "\":\n<<<\n" + text + "\n>>>",
     "TASK: Condense this section. It has " + w + " words and may have at most " + budget + " words; remove at least " + (w - budget) + " words and aim for about " + aim + ". Return the complete condensed section text only, without commentary.",
     "WHAT MUST STAY: every scientific statement, every number, every qualification and every step of the argument. Every citation key of the current text appears in the condensed text, attached to the same statement, in the same notation ([@R3], [n@R3]). Keep the order of the paragraphs, the sub-headings and the language (" + langName(p) + "). Add nothing.",
@@ -3909,21 +4082,25 @@ function applyFixedOutline(aiOutline) {
     const ai = (aiOutline || []).find((o) => num(o.heading) === t.n) || {};
     const o = { id: prev ? prev.id : "s_" + uid(), heading, level: t.level, fixedN: t.n, purpose_de: t.purpose || str(ai.purpose_de), target_words: t.head ? 50 : t.share ? Math.max(50, Math.round(tw * t.share / 10) * 10) : t.words || 50,
       keys: t.own || t.fill || t.head ? [] : arr(ai.keys).map((k) => str(k).trim()).filter((k) => /^R\d+$/.test(k)), fn: t.head || t.fill ? "" : str(ai.function) };
-    if (t.head) o.headingOnly = true; if (t.refs) o.refs = true; if (t.aux) o.aux = true; if (t.own) o.own = true; if (t.fill) o.fill = true;
+    if (t.head) o.headingOnly = true; if (t.refs) o.refs = true; if (t.aux) o.aux = true; if (t.own) o.own = true; if (t.fill) o.fill = true; if (t.role) o.role = t.role;
     if (t.fill && !(S.sections[o.id] && S.sections[o.id].text)) setSectionText(o.id, "[Angabe fehlt]", "von dir auszufüllen; falls nicht zutreffend, schreibe „Entfällt.“");
     return o;
   });
+  normalizeRoles(p);
 }
 function fixedOutlineBlock(p) {
   const T = fixedOutlineOf(p); if (!T) return "";
   return "PRESCRIBED OUTLINE (binding; the funder's template fixes numbers and headings). In \"outline\", return one entry for each of these sections and no others, with the heading exactly as given, purpose_de and the keys most relevant to it:\n" + T.filter((t) => !t.head && !t.own && !t.fill).map((t) => "- " + t.n + " " + (p.lang === "de" ? t.de : t.en)).join("\n");
 }
 function applyOutline(newOutline) {
-  const p = S.project; const old = p.outline || [];
+  const p = S.project; const old = p.outline || []; const used = new Set(); const AK = ARG_FIELDS.map(([k]) => k);
   p.outline = newOutline.map((o) => {
-    const match = old.find((x) => normTitle(x.heading) === normTitle(o.heading));
-    return { id: match ? match.id : "s_" + uid(), heading: str(o.heading), level: Number(o.level) === 2 ? 2 : 1, purpose_de: str(o.purpose_de), fn: str(o.function), target_words: Math.max(50, Math.round(Number(o.target_words) || 300)), keys: arr(o.keys).map((k) => str(k).trim()).filter((k) => /^R\d+$/.test(k)) };
+    const role = SEC_ROLES[str(o.role).trim()] ? str(o.role).trim() : "";
+    const match = old.find((x) => !used.has(x.id) && normTitle(x.heading) === normTitle(o.heading)) || (isFrameRole(role) ? old.find((x) => !used.has(x.id) && x.role === role) : null);
+    if (match) used.add(match.id);
+    return { id: match ? match.id : "s_" + uid(), heading: str(o.heading), level: Number(o.level) === 2 ? 2 : 1, purpose_de: str(o.purpose_de), fn: str(o.function), target_words: Math.max(50, Math.round(Number(o.target_words) || 300)), keys: arr(o.keys).map((k) => str(k).trim()).filter((k) => /^R\d+$/.test(k)), role, owns: arr(o.owns).map((k) => str(k).trim()).filter((k) => AK.includes(k)) };
   });
+  normalizeRoles(p);
 }
 function synthesisPrompt(p, inc, extra) { return fitPrompt((lv) => promptSynthesis(p, inc, Object.assign({}, extra, { level: lv })), "Synthese"); }
 function doSynthesis() { run("Synthese, Argumentationsplan und Gliederung", synthesisCore, { kind: "synthesis", deps: ["included"] }); }
@@ -3950,12 +4127,20 @@ function outlinePanel() {
   const p = S.project; const O = p.outline || (p.outline = []); const total = O.filter((s) => !s.headingOnly && !s.aux).reduce((a, s) => a + (Number(s.target_words) || 0), 0);
   const move = (i, d) => { const j = i + d; if (j < 0 || j >= O.length) return; [O[i], O[j]] = [O[j], O[i]]; saveProjectSoon(); render(); };
   const tw = targetWords(p); const off = O.length && Math.abs(total - tw) > tw * 0.03;
-  const rescale = () => { const f = tw / Math.max(1, total); O.filter((s) => !s.headingOnly && !s.aux).forEach((s) => { s.target_words = Math.max(50, Math.round((Number(s.target_words) || 0) * f / 10) * 10); }); saveProjectSoon(); render(); };
-  return panel("Gliederung", h("div", { class: "row small" }, chip(total + " von " + tw + " Wörtern geplant", off ? "warn" : O.length ? "ok" : "", { dot: true }), off ? btn("Wortziele an die Vorgabe anpassen", rescale, { size: "xs", title: "Verteilt die Vorgabe von " + tw + " Wörtern im bisherigen Verhältnis auf die Abschnitte" }) : null),
+  const rescale = () => { const f = tw / Math.max(1, total); O.filter((s) => !s.headingOnly && !s.aux).forEach((s) => { delete s.fullTarget; delete s.methodsBonus; s.target_words = Math.max(50, Math.round((Number(s.target_words) || 0) * f / 10) * 10); }); saveProjectSoon(); render(); };
+  const vf = validateOutline(p);
+  const setRole = (s, v) => { s.role = v; s.owns = []; if (isFrameRole(v)) { const fh = frameHeading(p, v); if (fh) s.heading = fh; } rebalanceMethods(p); saveProjectSoon(); render(); };
+  const roleOpts = Object.entries(SEC_ROLES).map(([v, l]) => ({ v, l: "Rolle: " + l }));
+  return panel("Gliederung", h("div", { class: "row small" }, chip(total + " von " + tw + " Wörtern geplant", off ? "warn" : O.length ? "ok" : "", { dot: true }), off ? btn("Wortziele an die Vorgabe anpassen", rescale, { size: "xs", title: "Verteilt die Vorgabe von " + tw + " Wörtern im bisherigen Verhältnis auf die Abschnitte" }) : null,
+      vf.length ? h("span", { id: "ol-check" }, chip(vf.length + (vf.length === 1 ? " Befund" : " Befunde") + " zur Gliederung", "warn", { dot: true, title: vf.map((x) => x.de).join(" ") })) : null,
+      vf.length ? btn("Gliederung automatisch korrigieren", () => { const rest = autoFixOutline(p); saveProjectSoon(); render(); if (rest.length) toast("Bitte selbst anpassen: " + rest.map((x) => x.de).join(" ")); }, { size: "xs", id: "ol-fix" }) : null),
+    vf.length ? h("div", { class: "note warn small", id: "ol-findings", style: "margin-bottom:10px" }, h("ul", { style: "margin:0;padding-left:18px" }, vf.map((x) => h("li", null, x.de)))) : null,
     O.length ? h("div", { class: "stack-s" }, O.map((s, i) => h("div", { class: "outline-row" + (s.level === 2 ? " l2" : "") },
       h("div", { class: "stack-s", style: "min-width:0" }, inp(s.heading, (v) => { s.heading = v; saveProjectSoon(); }, { id: "ol-h-" + s.id }), inp(s.purpose_de, (v) => { s.purpose_de = v; saveProjectSoon(); }, { id: "ol-p-" + s.id, placeholder: "Zweck des Abschnitts" }),
-        inp((s.keys || []).join(", "), (v) => { s.keys = (v.match(/R\d+/g) || []); saveProjectSoon(); }, { id: "ol-k-" + s.id, placeholder: "Schwerpunktquellen, z. B. R3, R7", class: "mono" })),
-      inp(s.target_words, (v) => { s.target_words = Math.max(50, Number(v) || 0); saveProjectSoon(); }, { id: "ol-w-" + s.id, type: "number", step: 50 }),
+        inp((s.keys || []).join(", "), (v) => { s.keys = (v.match(/R\d+/g) || []); saveProjectSoon(); }, { id: "ol-k-" + s.id, placeholder: "Schwerpunktquellen, z. B. R3, R7", class: "mono" }),
+        h("div", { class: "row small", style: "gap:10px" }, s.headingOnly || s.refs || s.aux ? null : sel(secRole(p, s), roleOpts, (v) => setRole(s, v), { id: "ol-r-" + s.id }),
+          s.fixedN ? null : h("label", { class: "check small" }, h("input", { type: "checkbox", id: "ol-ho-" + s.id, checked: !!s.headingOnly, onchange: (e) => { s.headingOnly = e.target.checked; delete s.methodsBonus; delete s.fullTarget; saveProjectSoon(); render(); } }), "nur Überschrift"))),
+      inp(s.target_words, (v) => { s.target_words = Math.max(50, Number(v) || 0); delete s.fullTarget; delete s.methodsBonus; saveProjectSoon(); }, { id: "ol-w-" + s.id, type: "number", step: 50 }),
       sel(s.level, [{ v: 1, l: "Ebene 1" }, { v: 2, l: "Ebene 2" }], (v) => { s.level = Number(v); saveProjectSoon(); render(); }, { id: "ol-l-" + s.id }),
       h("div", { class: "btn-row ol-act" }, btn("", () => move(i, -1), { kind: "ghost", size: "xs", icon: "up", title: "Nach oben" }), btn("", () => move(i, 1), { kind: "ghost", size: "xs", icon: "dl", title: "Nach unten" }), btn("", () => { O.splice(i, 1); saveProjectSoon(); render(); }, { kind: "ghost", size: "xs", icon: "trash", title: "Abschnitt entfernen" })))),
       h("div", null, btn("Abschnitt hinzufügen", () => { O.push({ id: "s_" + uid(), heading: "Neuer Abschnitt", level: 1, purpose_de: "", target_words: 400, keys: [] }); saveProjectSoon(); render(); }, { kind: "ghost", size: "sm", icon: "plus" })))
@@ -4017,7 +4202,7 @@ function uploadModels(files) {
       const r = await ai(promptModelAnalysis(p, m, sent), { task: "modelanalysis", json: true, signal });
       const secs = arr(r.sections).map((x) => ({ heading: str(x.heading).trim(), level: Number(x.level) === 2 ? 2 : 1, role: str(x.role) })).filter((x) => x.heading).slice(0, 40);
       const sh = sectionShares(main, secs);
-      m.title = trunc(str(r.title).trim() || m.title, 200); m.headings = secs.map((x) => x.heading); m.analysis = { sections: sh.sections, argument: str(r.argument), located: sh.found };
+      m.title = trunc(str(r.title).trim() || m.title, 200); m.headings = secs.map((x) => x.heading); m.analysis = { sections: sh.sections, argument: str(r.argument), located: sh.found, introMoves: movesText(r.intro_moves), conclusionMoves: movesText(r.conclusion_moves) };
       ma.items = [m, ...ma.items]; ma.structure = null; ma.summary = ""; ma.argument = ""; ma.visuals = ""; n++;
       await saveProjectNow();
     }
@@ -4031,6 +4216,7 @@ async function structureCore({ signal, update }) {
   const r = await ai(promptStructure(p, ms), { task: "structure", json: true, signal });
   p.modelArticles.structure = arr(r.structure).map((s) => ({ heading: str(s.heading), level: Number(s.level) === 2 ? 2 : 1, share: Number(s.share) || 0, notes: str(s.notes) }));
   p.modelArticles.summary = str(r.summary_de); p.modelArticles.argument = str(r.argument_de); p.modelArticles.visuals = str(r.visuals_de);
+  p.modelArticles.introMoves = str(r.intro_moves); p.modelArticles.conclusionMoves = str(r.conclusion_moves);
   logEvent("Struktur aus " + ms.length + " Vorbildartikeln abgeleitet"); await saveProjectNow();
 }
 function modelsPanel(locked) {
@@ -4248,7 +4434,7 @@ function stageManuskript() {
     h("div", { class: "row small" }, chip(written + " von " + OW.length + " Abschnitten"), chip(ws.total + " von " + targetWords(p) + " Wörtern" + (fixedOutlineOf(p) ? " in Kapitel 1 und 2" : ""), ws.total > ws.limit ? "bad" : written === OW.length && OW.length ? "ok" : "", { title: "Verbindliche Vorgabe " + targetWords(p) + " Wörter, Obergrenze " + ws.limit }), unknown.length ? chip(unknown.length + " unbekannte Keys", "bad") : chip("alle Zitationen in der Bibliothek", "ok"), missing ? chip(missing + "× Beleg oder Angabe fehlt", "warn") : null, refCounterChip(p)),
     refOverNote(p),
     h("details", { class: "adv", style: "margin-top:10px" }, h("summary", null, "Erweitert: Arbeitsablauf im Text"),
-      h("div", { class: "stack-s", style: "margin-top:10px" }, h("label", { class: "check small" }, h("input", { type: "checkbox", checked: !!p.describeWorkflow, onchange: (e) => { p.describeWorkflow = e.target.checked; saveProjectSoon(); } }), "KI-Unterstützung und Arbeitsablauf der App im Methodenteil beschreiben und im Gutachten bewerten"),
+      h("div", { class: "stack-s", style: "margin-top:10px" }, h("label", { class: "check small" }, h("input", { type: "checkbox", checked: !!p.describeWorkflow, onchange: (e) => { p.describeWorkflow = e.target.checked; rebalanceMethods(p); saveProjectSoon(); render(); } }), "KI-Unterstützung und Arbeitsablauf der App im Methodenteil beschreiben und im Gutachten bewerten"),
         h("div", { class: "hint", style: "max-width:76ch" }, "Ausgeschaltet beschreibt der Text Suche, Screening und Extraktion neutral, nennt keine KI und wertet die Zahl der Datenbanken nicht als Limitation; das Gutachten greift diese Punkte nicht auf. Wer gescreent und extrahiert hat, ergänzt du selbst. Den Vorschlag für die KI-Offenlegung findest du weiterhin im Export."))),
     !O.length ? empty(p.type === "ch_methods" ? "Lass " + AIN() + " eine Gliederung nach dem passenden Berichtsstandard vorschlagen oder lege Abschnitte in der Gliederung an." : "Noch keine Gliederung. Erstelle sie in der Etappe Synthese.") : null);
   return stageShell("manuskript", AIN() + " schreibt jeden Abschnitt aus deiner Evidenztabelle. Zitationen verweisen nur auf Datensätze deiner Bibliothek; ein Klick zeigt die Quelle.", [meta, tools, h("div", null, O.map((s) => sectionCard(s, ctx, locked)))]);
@@ -4274,7 +4460,41 @@ function sectionCard(sec, ctx, locked) {
         (s.history || []).length ? btn("Versionen (" + s.history.length + ")", () => showVersions(sec), { size: "sm", kind: "ghost", icon: "undo" }) : null)),
     S.reviseOpen === sec.id ? h("div", { class: "row", style: "margin-bottom:10px;align-items:flex-end" }, h("div", { style: "flex:1;min-width:240px" }, field("Was soll sich ändern?", inp("", (v) => { instr = v; }, { id: "rv-" + sec.id, placeholder: "z. B. Zweiten Absatz straffen, Widerspruch zwischen R4 und R9 stärker herausarbeiten", onenter: (v) => { if (v.trim()) doRevise(sec, v); } }))), btn("Anwenden", () => { if (instr.trim()) doRevise(sec, instr); }, { kind: "primary", size: "sm", run: true })) : null,
     (s.flags || []).length && !streaming ? h("div", { class: "note warn small", style: "margin-bottom:10px" }, h("b", null, "Hinweise zur letzten KI-Fassung. "), s.flags.length === 1 ? s.flags[0] : h("ul", { style: "margin:4px 0 0;padding-left:18px" }, s.flags.map((f) => h("li", null, f)))) : null,
+    s.transition && has && !streaming ? h("div", { class: "note small", id: "trn-" + sec.id, style: "margin-bottom:10px" }, "„" + s.transition.heading + "“ wurde überarbeitet; " + (s.transition.side === "end" ? "sein Anfang hat sich geändert, der letzte Absatz dieses Abschnitts führt vielleicht nicht mehr dorthin. " : "sein Ende hat sich geändert, der erste Absatz dieses Abschnitts schließt vielleicht nicht mehr daran an. "),
+      btn("Übergang prüfen", () => doTransition(sec), { size: "xs", kind: "primary", run: true, id: "tr-" + sec.id, disabled: locked }), " ", btn("Ausblenden", () => { delete s.transition; saveSectionSoon(sec.id, 50); render(); }, { size: "xs", kind: "ghost", id: "trx-" + sec.id })) : null,
     body);
+}
+/* 3.13: after a revision changed the first or last paragraph, the neighbouring section gets the hint "Übergang prüfen" */
+function nearWritable(sec, d) { const O = S.project.outline || []; let j = O.findIndex((x) => x.id === sec.id) + d; while (j >= 0 && j < O.length && !isWritable(O[j])) j += d; return j >= 0 && j < O.length ? O[j] : null; }
+function markTransitions(sec, before, after) {
+  const pb = parasOf(before), pa = parasOf(after); if (!pb.length || !pa.length) return [];
+  const out = [];
+  const mark = (nb, side) => { if (!nb || !secText(nb).trim()) return; const ss = S.sections[nb.id]; ss.transition = { from: sec.id, heading: sec.heading, side, at: nowISO() }; saveSectionSoon(nb.id, 50); out.push(nb.id); };
+  if (normQ(pb[0]) !== normQ(pa[0])) mark(nearWritable(sec, -1), "end");
+  if (normQ(pb[pb.length - 1]) !== normQ(pa[pa.length - 1])) mark(nearWritable(sec, 1), "start");
+  return out;
+}
+/* adapts only the affected paragraph: the last one (side "end") or the first one (side "start") */
+function doTransition(sec) {
+  run("Übergang anpassen", async ({ signal, update }) => {
+    const p = S.project; const s = S.sections[sec.id]; const tr = s && s.transition; if (!tr || !s.text) return;
+    const chunks = s.text.split(/\n\s*\n/); const isPara = (c) => c.trim() && !/^#{2,4}\s/.test(c.trim());
+    let idx = -1; if (tr.side === "end") { for (let i = chunks.length - 1; i >= 0; i--) if (isPara(chunks[i])) { idx = i; break; } } else idx = chunks.findIndex(isPara);
+    if (idx < 0) { delete s.transition; saveSectionSoon(sec.id, 50); return; }
+    const para = chunks[idx].trim(); const nb = neighbourContext(sec); const other = tr.side === "end" ? nb.next : nb.prev;
+    const instr = tr.side === "end" ? "The following section \"" + ((other && other.heading) || tr.heading) + "\" was revised and now begins differently. Adjust this paragraph, the last paragraph of the section, so that it ends where the following section begins, without announcing that section. Keep its statements and citation keys." : "The preceding section \"" + ((other && other.heading) || tr.heading) + "\" was revised and now ends differently. Adjust this paragraph, the first paragraph of the section, so that it connects to the end of the preceding section. Keep its statements and citation keys.";
+    const recs = [...keysInText(para)].map(recByKey).filter(Boolean); const budget = words(para) + 15;
+    update("„" + sec.heading + "“ · Übergangsabsatz wird angepasst …");
+    const res = await ai(promptRevise(p, sec, para, instr, sourcesBlock(recs, { abstractChars: 600 }), { budget, neighbours: nb }), { task: "revise", words: budget, signal });
+    const np = splitBudgetNote(cleanGenerated(res.text, sec.heading)).text.trim();
+    const lost = [...keysInText(para)].filter((k) => !keysInText(np).has(k));
+    if (res.truncated || !np || parasOf(np).length !== 1 || lost.length || words(np) > budget + 10) { toast("Der angepasste Übergang wurde nicht übernommen" + (lost.length ? ", weil Zitationen entfallen wären (" + lost.join(", ") + ")" : "") + ". Der Abschnitt bleibt unverändert.", "bad"); return; }
+    chunks[idx] = np; pushHistory(sec.id, "vor Übergangsanpassung");
+    setSectionText(sec.id, chunks.join("\n\n"), "Übergang angepasst (" + (tr.side === "end" ? "letzter" : "erster") + " Absatz)");
+    delete S.sections[sec.id].transition; saveSectionSoon(sec.id, 50);
+    if (S.review) { S.review.claimsStale = true; saveReviewSoon(); }
+    logEvent("Übergang angepasst: " + sec.heading + " (" + (tr.side === "end" ? "letzter" : "erster") + " Absatz, nach Revision von „" + tr.heading + "“)");
+  });
 }
 function showVersions(sec) {
   const s = S.sections[sec.id];
@@ -4320,13 +4540,20 @@ async function writeSectionCore(sec, signal, update) {
   if (res.truncated) flags.push("Die Antwort des Modells wurde abgeschnitten. Schreibe den Abschnitt neu oder senke das Wortziel.");
   pushHistory(sec.id, "vor Neuschreiben");
   setSectionText(sec.id, text, "KI-Entwurf" + (condensed ? ", auf Wortbudget verdichtet" : "") + (res.truncated ? " (gekürzt)" : ""), flags);
+  delete S.sections[sec.id].transition;
   S.streaming = null;
   logEvent("Abschnitt geschrieben: " + sec.heading + " (" + words(text) + " von " + sec.target_words + " Wörtern" + (condensed ? ", verdichtet" : "") + ")");
 }
 function doWrite(sec) { run("Abschnitt schreiben", async ({ signal, update }) => { update("„" + sec.heading + "“ · " + AIN() + " plant den Abschnitt …"); await writeSectionCore(sec, signal, update); }); }
-function doWriteAll() { run("Manuskript schreiben", writeAllCore, { kind: "writeAll", deps: ["included"] }); }
+function doWriteAll() {
+  const go = () => run("Manuskript schreiben", writeAllCore, { kind: "writeAll", deps: ["included"] });
+  const f = validateOutline(S.project); if (!f.length) return go();
+  modal("Gliederung prüfen", h("div", { class: "stack" }, h("p", null, "Die Gliederung hat Befunde, die Einleitung, Fazit, Wortverteilung oder Ebenen betreffen:"), h("ul", { class: "small" }, f.map((x) => h("li", null, x.de))), h("p", { class: "small muted" }, "Du kannst die Gliederung automatisch korrigieren lassen oder trotzdem schreiben.")),
+    (close) => [btn("Abbrechen", close, { kind: "ghost" }), btn("Gliederung korrigieren", () => { close(); const rest = autoFixOutline(S.project); saveProjectSoon(); render(); if (rest.length) toast("Bitte selbst anpassen: " + rest.map((x) => x.de).join(" ")); }, { id: "wa-fix" }), btn("Trotzdem schreiben", () => { close(); go(); }, { kind: "primary", id: "wa-anyway" })]);
+}
 async function writeAllCore({ signal, update }) {
-    const todo = (S.project.outline || []).filter(secIsEmpty);
+    const p = S.project;
+    const todo = (p.outline || []).map((s, i) => ({ s, i })).filter((x) => secIsEmpty(x.s)).sort((a, b) => (ROLE_ORDER[secRole(p, a.s)] || 0) - (ROLE_ORDER[secRole(p, b.s)] || 0) || a.i - b.i).map((x) => x.s);
     for (let i = 0; i < todo.length; i++) {
       update("Abschnitt " + (i + 1) + " von " + todo.length + ": „" + todo[i].heading + "“", i / todo.length);
       await writeSectionCore(todo[i], signal, (d) => update("Abschnitt " + (i + 1) + " von " + todo.length + " · " + d, (i + 0.5) / todo.length));
@@ -4453,6 +4680,7 @@ async function reviseCore(sec, instruction, signal, update, note, opts = {}) {
     rep.histId = pushHistory(sec.id, mode === "review" ? "vor Revision nach Prüfung" : "vor Überarbeitung");
     rep.changes = (checks.changedSentences || []).slice(0, 3);
     setSectionText(sec.id, text, note + " · " + wBefore + " → " + checks.words + " Wörter · " + checks.parasUnchanged + " von " + checks.paras + " Absätzen unverändert", flags);
+    markTransitions(sec, before, text);
     const clean = !budgetNote && checks.withinBudget && !checks.lostKeys.length && !checks.unknownKeys.length && !checks.foreignKeys.length && !(verify && (verify.contentLost.length || verify.citationProblems.length || verify.redundancy.length || verify.language.length)) && !(cites && cites.some((c) => c.verdict === "unsupported" || c.verdict === "contradicted"));
     rep.status = !items ? "committed" : (clean && verify && verify.points.every((x) => x.status === "resolved")) ? "verified" : "flagged";
     rep.clean = clean;
@@ -5551,13 +5779,24 @@ function sectionEvidence(sec) {
   let sources = "";
   for (const absChars of [900, 500, 0]) { sources = top.map((r) => sourcesBlock([r], { abstractChars: pri.has(r.key) ? absChars + 400 : absChars })).join("\n\n"); if (byteLen(sources) < 60000) break; }
   const index = rest.length ? "OTHER INCLUDED RECORDS (cite only for what this one-line summary supports):\n" + rest.map(compactRecordLine).join("\n") : "";
-  const grade = ((p.synthesis && p.synthesis.grade) || []).length ? "CERTAINTY OF EVIDENCE PER THEME (GRADE" + (p.synthesis.grade.every((g) => g.approved) ? ", confirmed by the author" : ", preliminary") + "; match the strength of wording to it):\n" + p.synthesis.grade.map((g) => "- " + g.theme + ": " + g.certainty).join("\n") : "";
-  return { sources: [sources, index].filter(Boolean).join("\n\n"), ledger: ledgerTxt, grade, n: { top: top.length, rest: rest.length } };
+  return { sources: [sources, index].filter(Boolean).join("\n\n"), ledger: ledgerTxt, grade: gradeBlock(p), n: { top: top.length, rest: rest.length } };
+}
+function gradeBlock(p) { return ((p.synthesis && p.synthesis.grade) || []).length ? "CERTAINTY OF EVIDENCE PER THEME (GRADE" + (p.synthesis.grade.every((g) => g.approved) ? ", confirmed by the author" : ", preliminary") + "; match the strength of wording to it):\n" + p.synthesis.grade.map((g) => "- " + g.theme + ": " + g.certainty).join("\n") : ""; }
+/* 3.6: the conclusion receives only the sources the other sections already cite */
+function citedElsewhere(sec) { const ks = new Set(); for (const x of (S.project.outline || [])) if (x.id !== sec.id && isWritable(x)) keysInText(secText(x)).forEach((k) => { if (recByKey(k)) ks.add(k); }); return ks; }
+function conclusionEvidence(sec) {
+  const p = S.project; const recs = [...citedElsewhere(sec)].map(recByKey).filter(Boolean).sort((a, b) => keyNum(a.key) - keyNum(b.key));
+  /* nothing written elsewhere yet (conclusion written first by hand): fall back to the normal evidence */
+  if (!recs.length) return sectionEvidence(sec);
+  const core = recs.filter(isCore); const supp = recs.filter((r) => !isCore(r));
+  const sources = [core.length ? sourcesBlock(core, { abstractChars: 0, maxQuotes: 1 }) : "", supp.length ? "SUPPLEMENTARY SOURCES (cite only for what the one-line summary supports):\n" + supp.map(compactRecordLine).join("\n") : ""].filter(Boolean).join("\n\n");
+  return { sources, ledger: "", grade: gradeBlock(p), n: { top: core.length, rest: supp.length } };
 }
 /* topic sentences of the other sections instead of their full text */
 function compactWritten(sec) {
-  const p = S.project; const O = p.outline || [];
-  return O.filter((x) => x.id !== sec.id && !x.headingOnly && S.sections[x.id] && S.sections[x.id].text).map((x) => "## " + x.heading + (x.fn ? " [function: " + x.fn + "]" : "") + "\n" + parasOf(S.sections[x.id].text).map((t) => "- " + trunc(splitSentences(t)[0] || t, 220)).join("\n")).join("\n").slice(0, 9000);
+  const p = S.project; const O = p.outline || []; const fr = isFrameRole(secRole(p, sec));
+  return O.filter((x) => x.id !== sec.id && !x.headingOnly && S.sections[x.id] && S.sections[x.id].text).map((x) => { const ps = parasOf(S.sections[x.id].text);
+    return "## " + x.heading + (x.fn ? " [function: " + x.fn + "]" : "") + "\n" + ps.map((t) => "- " + trunc(splitSentences(t)[0] || t, 220)).join("\n") + (fr && ps.length > 1 ? "\nLast paragraph: " + trunc(ps[ps.length - 1], 1200) : ""); }).join("\n").slice(0, fr ? 16000 : 9000);
 }
 function neighbourContext(sec) {
   const O = S.project.outline || []; const i = O.findIndex((x) => x.id === sec.id);
@@ -5568,17 +5807,23 @@ function neighbourContext(sec) {
   return { prev: prev && pp.length ? { heading: prev.heading, text: trunc(pp[pp.length - 1], 900) } : null, next: next ? { heading: next.heading, purpose: next.purpose_de || "", text: np.length ? trunc(np[0], 700) : "" } : null };
 }
 function buildWriteContext(sec) {
-  const p = S.project; const ev = sectionEvidence(sec);
+  const p = S.project; const ev = secRole(p, sec) === "conclusion" ? conclusionEvidence(sec) : sectionEvidence(sec);
   const chapters = p.type === "ch_discussion" || p.type === "ch_intro" ? (S.chapters.items || []).map((c) => "=== " + c.name + " ===\n" + trunc(c.text, 9000)).join("\n\n").slice(0, 26000) : "";
   return { sources: ev.sources, ledger: ev.ledger, grade: ev.grade, written: compactWritten(sec), chapters, neighbours: neighbourContext(sec), evidenceStats: ev.n };
 }
 function argumentBlock(p, sec) {
-  const a = p.synthesis && p.synthesis.argument;
-  return [a ? "APPROVED ARGUMENT PLAN (the whole manuscript serves it; do not contradict it, do not go beyond its evidence):\n" + argumentPlanText(a) : "", sec && sec.fn ? "ARGUMENTATIVE FUNCTION OF THIS SECTION: " + sec.fn + ". Fulfil this function and leave the functions of other sections to them." : "", "ARTICLE TYPE REQUIREMENTS: " + typeArgue(p)].filter(Boolean).join("\n\n");
+  const a = p.synthesis && p.synthesis.argument; let plan = "";
+  if (a && sec && sec.id) {
+    const own = new Set(ownsOf(p, sec)); const role = secRole(p, sec); const has = (f) => a[f[0]] && argVal(a[f[0]]).trim();
+    const fmt = (L) => L.map(([k, l]) => l + (role === "conclusion" && k === "question" ? " (answer it)" : "") + ": " + argVal(a[k]).replace(/\n/g, "; ")).join("\n");
+    const mine = ARG_FIELDS.filter((f) => own.has(f[0]) && has(f)); const rest = ARG_FIELDS.filter((f) => !own.has(f[0]) && has(f));
+    plan = "APPROVED ARGUMENT PLAN (the whole manuscript serves it; do not contradict it, do not go beyond its evidence).\nYOUR CONTENT (the parts of the plan this section carries):\n" + (mine.length ? fmt(mine) : "none of its own; fulfil the function stated below") + (rest.length ? "\nCONTEXT, DO NOT RESTATE (carried by other sections):\n" + fmt(rest) : "");
+  } else if (a) plan = "APPROVED ARGUMENT PLAN (the whole manuscript serves it; do not contradict it, do not go beyond its evidence):\n" + argumentPlanText(a);
+  return [plan, sec && sec.fn ? "ARGUMENTATIVE FUNCTION OF THIS SECTION: " + sec.fn + ". Fulfil this function and leave the functions of other sections to them." : "", "ARTICLE TYPE REQUIREMENTS: " + typeArgue(p)].filter(Boolean).join("\n\n");
 }
 const EPISTEMIC_RULES = "EPISTEMIC STATUS: Keep apart (1) established empirical findings, stated with their source key; (2) interpretations of findings, marked as such (\"this suggests\", \"one reading is\"); (3) the authors' own theoretical propositions, marked as propositions; (4) unverified hypotheses, marked as hypotheses; (5) areas of insufficient evidence, named as such. Never present an interpretation or hypothesis as an established fact.";
 function promptExpand(p, sec, text, target, ctxExtra) {
-  return [ctxBlock(p), styleBlock(), clarityBlock(), ANTI_GENERIC, EPISTEMIC_RULES, CITATION_RULES, argumentBlock(p, sec),
+  return [ctxBlock(p), styleBlock(), clarityBlock(), antiGeneric(sec), EPISTEMIC_RULES, citationRules(sec), argumentBlock(p, sec),
     ctxExtra.ledger, "SOURCES:\n" + (ctxExtra.sources || "(none)"),
     "CURRENT TEXT OF THE SECTION \"" + sec.heading + "\":\n<<<\n" + text + "\n>>>",
     "TASK: The section has " + words(text) + " words; its target is " + target + " words. Expand it to about " + target + " words (never more than " + secLimit(sec) + ") by adding depth that the evidence above supports: a missing qualification, a contradicting finding, the design or population behind a key finding, or the next step of the argument. No filler, no repetition, no new claims without a key. Return every existing paragraph and its citation keys unchanged unless an addition must be inserted into it. Return the complete section text only.",
@@ -5833,21 +6078,14 @@ function promptReviewer(p, role, mode) {
 /* ---- v2.5: section-wise review. Every reviewer reads each section separately (small calls that rarely break off), then the
    manuscript as a whole from a compact map. Each finished part is saved at once; a restart only runs the open parts. ---- */
 const REVIEW_SCOPES = { sections: "Abschnittsweise (empfohlen)", whole: "Ganzes Manuskript in einem Aufruf" };
-const SEC_ROLES = { opening: "Einleitung", body: "Hauptteil", methods: "Methodik", discussion: "Diskussion", conclusion: "Schluss", lead_in: "Überleitung" };
-const METHODS_HEAD_RE = /method|methodik|methode|vorgehen|suchstrategie/i;
+const SEC_ROLES = { opening: "Einleitung", body: "Hauptteil", methods: "Methodik", discussion: "Diskussion", conclusion: "Fazit", lead_in: "Überleitung" };
+const METHODS_HEAD_RE = /method|methodik|methode|vorgehen|search strategy|suchstrategie/i;
 const secText = (s) => (s && S.sections[s.id] && S.sections[s.id].text) || "";
 const isWritable = (s) => !!s && !s.headingOnly && !s.refs && !s.aux && !s.fill;
 /* role of a section: stored role, otherwise derived from its position, its subsections and its heading */
 function secRole(p, s) {
   if (s && SEC_ROLES[s.role]) return s.role;
-  const O = (p && p.outline) || []; const W = O.filter(isWritable);
-  if (!s || !W.length) return "body";
-  if (W[0].id === s.id) return "opening";
-  if (W.length > 1 && W[W.length - 1].id === s.id) return "conclusion";
-  const i = O.findIndex((x) => x.id === s.id);
-  if ((s.level || 1) === 1 && i >= 0 && O[i + 1] && O[i + 1].level === 2) return "lead_in";
-  if (METHODS_HEAD_RE.test(s.heading || "")) return "methods";
-  return "body";
+  return defaultRole(p, s);
 }
 function reviewSections(p) { return (p.outline || []).filter((s) => isWritable(s) && secText(s).trim()); }
 function reviewOutlineLines(p) {
@@ -6787,7 +7025,10 @@ function writingPanel() {
       h("div", { class: "field" }, h("label", { for: "set-clarity" }, "Sprachliche Klarheit"),
         h("input", { type: "range", id: "set-clarity", min: 0, max: 100, step: 10, value: cp.c, oninput: (e) => { st.clarity = Number(e.target.value); describe(); save(); } }), info),
       field("Toleranz über dem Wortziel (%)", inp(st.wordTol == null ? 10 : st.wordTol, (v) => { st.wordTol = Math.min(30, Math.max(0, Number(v) || 0)); save(); }, { id: "set-tol", type: "number", min: 0, max: 30, step: 1 }), "Obergrenze eines Abschnitts ist sein Wortziel plus diese Toleranz."),
-      field("Wortbudget bei Gutachterkorrekturen", sel(st.revBudget || "nogrowth", [{ v: "nogrowth", l: "Keine Erhöhung der Wortzahl (Standard)" }, { v: "target", l: "Wachstum bis zum Wortziel des Abschnitts" }, { v: "limit", l: "Wachstum bis zur Obergrenze" }], (v) => { st.revBudget = v; save(); }, { id: "set-revb" }), "Ergänzungen werden durch das Verdichten redundanter Passagen ausgeglichen."))));
+      field("Wortbudget bei Gutachterkorrekturen", sel(st.revBudget || "nogrowth", [{ v: "nogrowth", l: "Keine Erhöhung der Wortzahl (Standard)" }, { v: "target", l: "Wachstum bis zum Wortziel des Abschnitts" }, { v: "limit", l: "Wachstum bis zur Obergrenze" }], (v) => { st.revBudget = v; save(); }, { id: "set-revb" }), "Ergänzungen werden durch das Verdichten redundanter Passagen ausgeglichen.")),
+    h("div", { class: "grid2" },
+      field("Überschrift des Schlussabschnitts (deutsch)", sel(st.conclusionLabel || "Fazit", [{ v: "Fazit", l: "Fazit" }, { v: "Schlussfolgerungen", l: "Schlussfolgerungen" }], (v) => { st.conclusionLabel = v; save(); }, { id: "set-concl" }), "Einleitung und Schlussabschnitt tragen immer die konventionelle Überschrift, englisch „Introduction“ und „Conclusions“. Alle übrigen Überschriften bleiben inhaltsbezogen."),
+      h("div", { class: "field" }, h("label", { class: "check small", style: "margin-top:24px" }, h("input", { type: "checkbox", id: "set-commframe", checked: st.commentaryFrame !== false, onchange: (e) => { st.commentaryFrame = e.target.checked; save(); } }), "Commentary: Rahmenüberschriften „Einleitung“ und „Fazit“ verwenden")))));
 }
 function styleProfilePanel() {
   const st = S.settings; const sp = st.styleProfile; const save = () => saveSettingsSoon(300);
@@ -7043,6 +7284,8 @@ function migrateProject(p) {
   /* v2.5: projects of earlier versions keep all included sources as core sources until the limit is activated */
   if (p.coreActive == null) p.coreActive = false;
   if (p.coreSwap === undefined) p.coreSwap = null;
+  /* v2.5: earlier outlines receive roles from position, sub-sections and heading; headings stay as they are */
+  for (const s of p.outline || []) if (isWritable(s) && !SEC_ROLES[s.role]) s.role = defaultRole(p, s);
   if ((p.schemaVersion || 0) < 3) {
     /* v2.3 inserts the stage "Evidenzregister" between extraction and argumentation; projects that were already past it keep their approvals. */
     if (p.type !== "ch_methods" && ["synthese", "manuskript", "pruefung"].some((st) => p.stages[st] === "approved") && !p.stages.evidenz) { p.stages.evidenz = "approved"; p.migratedLedger = true; }

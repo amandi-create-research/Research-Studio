@@ -20,7 +20,7 @@ function kindOf(prompt) {
 }
 function sourcesFromPrompt(prompt) {
   const out = new Map(); const re = /\[(R\d+)\] [^\n]*\n((?: {2}[^\n]*\n?)*)/g; let m;
-  while ((m = re.exec(prompt))) { const ab = (m[2].match(/ {2}Abstract: ([^\n]+)/) || [])[1]; if (ab && !out.has(m[1])) out.set(m[1], firstSentences(ab)); }
+  while ((m = re.exec(prompt))) { const ab = (m[2].match(/ {2}Abstract: ([^\n]+)/) || [])[1] || (m[2].match(/ {2}Findings: ([^\n]+)/) || [])[1]; if (ab && ab !== "–" && !out.has(m[1])) out.set(m[1], firstSentences(ab)); }
   return out;
 }
 function condense(text, budget) {
@@ -89,13 +89,16 @@ function makeResponder(state) {
         const keys = [...new Set([...prompt.matchAll(/^\[(R\d+)\]/gm)].map((m) => m[1]))];
         const total = Number((prompt.match(/summing to about (\d+)/) || [])[1]) || 1200;
         const fixed = /PRESCRIBED OUTLINE/.test(prompt);
-        const heads = state.outlineHeads || ["Introduction and thesis", "Why underrepresentation matters now", "Evidence: what excluded populations do to prediction models", "Objections and implications"];
-        const share = [0.2, 0.25, 0.35, 0.2];
+        /* v2.5: the default outline carries roles and the parts of the argument plan (owns); custom headings come without roles (fallback) */
+        const heads = state.outlineHeads || ["Introduction", "Why underrepresentation matters now", "Evidence: what excluded populations do to prediction models", "Objections and implications", "Conclusions"];
+        const roles = state.outlineHeads ? null : ["opening", "body", "body", "discussion", "conclusion"];
+        const owns = { opening: ["established", "problem", "question", "thesis"], body: ["support", "counter"], discussion: ["contribution", "limitations"], conclusion: ["question", "implications"] };
+        const share = state.outlineHeads ? [0.2, 0.25, 0.35, 0.2] : [0.12, 0.28, 0.35, 0.19, 0.06];
         return JSON.stringify({ themes: [{ title: "Ausschluss aus Kohorten", summary: "Ausschluss ist häufig [@" + keys[0] + "].", keys: keys.slice(0, 3) }, { title: "Validität der Modelle", summary: "Kalibrierung ist schlecht [@" + keys[1] + "].", keys: keys.slice(1, 4) }],
           contradictions: [{ text: "Rekalibrierung hilft wenig [@" + keys[1] + "].", keys: [keys[1]] }], gaps: [{ text: "Kaum Entwicklungsstudien mit dieser Population [@" + keys[6 % keys.length] + "].", keys: [keys[6 % keys.length]] }], research_gap_statement: "Lücke [@" + keys[0] + "].",
           argument: { established: [{ text: "Ausschluss ist dokumentiert", keys: [keys[0]] }], problem: "Validität unklar", question: "Wie wirkt der Ausschluss?", thesis: "Der Ausschluss begrenzt die Validität.", support: [{ text: "Schlechte Kalibrierung", keys: [keys[1]] }], counter: [{ text: "Messprobleme", keys: [keys[2]] }], contribution: "Verknüpfung beider Stränge", implications: "Einschluss und Validierung", limitations: "Wenige Studien" },
           terms: [{ term: "intellectual disability", abbr: "ID", definition: "lebenslange kognitive Beeinträchtigung" }],
-          outline: fixed ? [] : heads.map((hd, i) => ({ heading: hd, level: 1, purpose_de: "Zweck " + (i + 1), function: "function " + (i + 1), target_words: Math.round(total * share[i]), keys: keys.slice(i * 2, i * 2 + 3) })),
+          outline: fixed ? [] : heads.map((hd, i) => Object.assign({ heading: hd, level: 1, purpose_de: "Zweck " + (i + 1), function: "function " + (i + 1), target_words: Math.round(total * share[i]), keys: keys.slice(i * 2, i * 2 + 3) }, roles ? { role: roles[i], owns: owns[roles[i]] } : {})),
           journals: [{ name: "Journal of Intellectual Disability Research", why_de: "Test" }], notes_de: "Test" });
       }
       case "grade": { const n = (prompt.match(/^T\d+:/gm) || []).length; return JSON.stringify(Array.from({ length: n }, (x, i) => ({ id: "T" + (i + 1), certainty: "low", start: "low", domains: { risk_of_bias: "kleine Stichproben", inconsistency: "gering", indirectness: "teilweise", imprecision: "breit", publication_bias: "unklar", upgrading: "" } }))); }
@@ -108,6 +111,11 @@ function makeResponder(state) {
           paras[0].push("This perspective proceeds in four steps."); paras[0].push("Underrepresentation is the main reason why prediction models fail in this group."); paras[0].push("Roughly a third of adults with intellectual disability develop dementia before the age of sixty.");
           if (keys[1]) { paras[1].push("Prediction models are always invalid for people with intellectual disability [@" + keys[1] + "]."); paras[1].push("Recalibration fully resolved the poor calibration [@" + keys[1] + "]."); }
           n = paras.flat().reduce((a, s) => a + wc(s), 0);
+        }
+        if (!keys.length) {
+          /* no source material in the prompt (e.g. a methods section with the literature basis): plain description without citations */
+          const plainS = ["The literature was identified through searches in bibliographic databases and by checking reference lists.", "Titles and abstracts were screened against predefined eligibility criteria.", "Design, sample and main findings of each included study were extracted into a structured table.", "Methodological quality was appraised with a design-specific checklist.", "Findings were grouped by theme and compared across designs.", "Contradictory results were examined with respect to sample and measurement.", "The certainty of the evidence was rated for each central finding.", "Studies published in English or German were eligible."];
+          for (let j = 0; j < plainS.length && n + wc(plainS[j]) <= Math.max(want, wc(plainS[0])); j++) { paras[j % 2].push(plainS[j]); n += wc(plainS[j]); }
         }
         while (keys.length && n < want && i < 300) { const k = keys[i % keys.length]; const ss = src.get(k); const s0 = ss[Math.floor(i / keys.length) % ss.length].replace(/\.$/, "") + " [@" + k + "]."; if (n + wc(s0) > want && n > 0) break; paras[i % 3].push(s0); n += wc(s0); i++; }
         return paras.filter((p) => p.length).map((p) => p.join(" ")).join("\n\n");

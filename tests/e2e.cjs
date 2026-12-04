@@ -715,6 +715,11 @@ const respond = makeResponder(state);
     return { secPv, logs: logs.length, allPv: logs.every((l) => l.promptVersion === "2.5.0"), audit: au.aiCalls.every((c) => c.promptVersion === "2.5.0") && au.sections["Fazit"].promptVersion === "2.5.0", legacy };
   });
   ok("M Rahmung", "PROMPT_VERSION 2.5.0 wird mit jedem geschriebenen oder revidierten Abschnitt und im KI-Protokoll gespeichert; altes Projekt öffnet ohne Klammerprüfung", m6.secPv.every((x) => x === "2.5.0") && m6.logs > 10 && m6.allPv && m6.audit && m6.legacy === null && m3.hist === "2.5.0" && m3.pv === "2.5.0", JSON.stringify(Object.assign({}, m6, { hist: m3.hist })));
+  /* ===================== v2.5 Part 5: offline self-test ===================== */
+  const nc0 = state.calls.length;
+  const n1 = await page.evaluate(() => { const pid = S.project.id, nr = S.records.length; const r = selfTestOffline(); const names = ["Rollen-Fallback für Gliederungen", "Rollen-Fallback: DFG", "Gliederungsprüfung", "Kernquellen: Auswahl", "Gutachterteile"];
+    return { n: r.length, bad: r.filter((x) => !x.ok).map((x) => x.name + ": " + x.detail), found: names.map((n) => r.some((x) => x.name.startsWith(n) && x.ok)), same: S.project.id === pid && S.records.length === nr && !S.records.some((x) => x.key === "T1") }; });
+  ok("N Selbsttest", "Offline-Selbsttest prüft zusätzlich Rollen-Fallback, validateOutline, Kernquellenauswahl und Zusammenführung der Gutachterteile, ohne API-Aufruf und ohne Projektdaten zu verändern", !n1.bad.length && n1.found.every(Boolean) && n1.same && state.calls.length === nc0, JSON.stringify(n1));
   ok("Regression", "Keine JavaScript-Fehler im gesamten Durchlauf", !errs.length, errs.slice(0, 3).join(" || "));
   const bad = results.filter((r) => !r.ok);
   fs.writeFileSync(path.join(OUT, "results.json"), JSON.stringify({ at: new Date().toISOString(), passed: results.length - bad.length, total: results.length, results, metrics, mock: true }, null, 1));

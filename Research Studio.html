@@ -7642,6 +7642,31 @@ function selfTestOffline() {
   t("Vorbildartikel: Tabellen und Abbildungen werden erkannt", () => { const c = detectCaptions(art); return eq(c.tables + " Tabelle, " + c.figures + " Abbildung", "1 Tabelle, 1 Abbildung"); });
   t("Abbildungen aus Projektdaten (Flussdiagramm, Jahresverteilung)", () => { const a = prismaSvg({ total: 120, dupes: 14, pubmed: 90, openalex: 25, related: 5, screened: 120, excluded: 98, included: 22, unsure: 0, unscreened: 0, titleExcluded: 40 }, true); const b = yearsSvg([{ year: "2019" }, { year: "2021" }, { year: "2021" }], false); return eq([/n = 134/.test(a), /Studien eingeschlossen \(n = 22\)/.test(a), (b.match(/<path/g) || []).length, /Year of publication/.test(b)].join(","), "true,true,2,true"); });
   t("DFG-Antrag: vorgegebene Gliederung nach Vordruck 54.012", () => { const T = FIXED_OUTLINES.dfg; const sh = T.reduce((x, y) => x + (y.share || 0), 0); return eq([T.length, T.filter((x) => x.refs).map((x) => x.n).join(), T.some((x) => x.n === "4.12") && T.some((x) => x.n === "5.8"), Math.round(sh * 100), TYPES.dfg.plan].join(" · "), "38 · 3 · true · 99 · required"); });
+  /* v2.5: section roles, outline check, core selection and merging of reviewer parts, without API calls */
+  const legacyP = { type: "narrative", lang: "de", words: 4000, outline: [{ id: "a", heading: "Warum Ausschluss die Vorhersage verzerrt", level: 1, target_words: 500 }, { id: "b", heading: "Methodik der Literaturauswahl", level: 1, target_words: 400 }, { id: "c", heading: "Befunde im Überblick", level: 1, target_words: 300 }, { id: "d", heading: "Kohorten", level: 2, target_words: 900 }, { id: "e", heading: "Messinstrumente", level: 2, target_words: 900 }, { id: "f", heading: "Was jetzt zu tun ist", level: 1, target_words: 400 }] };
+  t("Rollen-Fallback für Gliederungen aus Version 2.4 (Einleitung, Methodik, Überleitung, Hauptteil, Fazit)", () => eq(legacyP.outline.map((x) => secRole(legacyP, x)).join(", "), "opening, methods, lead_in, body, body, conclusion"));
+  t("Rollen-Fallback: DFG-Antrag und Methodenkapitel ohne Rahmen", () => eq([secRole({ type: "dfg", outline: legacyP.outline }, legacyP.outline[0]), secRole({ type: "ch_methods", outline: legacyP.outline }, legacyP.outline[0]), frameHeading({ type: "narrative", lang: "en" }, "opening")].join(", "), "body, methods, Introduction"));
+  t("Gliederungsprüfung: fehlendes Fazit, Einleitung mit 25 %, doppelte Funktion, Ebene 2 ohne Ebene 1", () => {
+    const bad = { type: "narrative", words: 6000, outline: [{ id: "1", heading: "Einleitung", level: 1, target_words: 1500, role: "opening", fn: "x" }, { id: "2", heading: "A", level: 1, target_words: 2500, role: "body", fn: "y" }, { id: "3", heading: "B", level: 1, target_words: 2000, role: "body", fn: "y" }] };
+    const good = { type: "narrative", words: 6000, outline: [{ id: "1", heading: "Einleitung", level: 1, target_words: 700, role: "opening" }, { id: "2", heading: "A", level: 1, target_words: 2600, role: "body" }, { id: "3", heading: "B", level: 1, target_words: 2400, role: "body" }, { id: "4", heading: "Fazit", level: 1, target_words: 300, role: "conclusion" }] };
+    const lv = { type: "narrative", words: 6000, outline: [{ id: "1", heading: "Kohorten", level: 2, target_words: 300, role: "body" }] };
+    return eq(validateOutline(bad).map((x) => x.code).sort().join(",") + " | " + validateOutline(good).length + " | " + validateOutline(lv).map((x) => x.code).includes("level"), "conclusion_missing,fn_dup,opening_share | 0 | true");
+  });
+  t("Kernquellen: Auswahl nach Rangwert, angeheftete Quelle bleibt Kern, Rest Ergänzung", () => {
+    const keepP = S.project, keepR = S.records;
+    try {
+      S.project = { id: "selftest", type: "narrative", coreActive: true, maxCore: 3 };
+      S.records = [5, 4, 3, 2, 1, 1].map((rel, i) => ({ key: "T" + (i + 1), year: "2020", abstract: "x", screen: { decision: "include", relevance: rel, design: "cohort study" } }));
+      S.records[5].corePin = true; syncCore(false);
+      const core = S.records.filter((r) => r.core === true).map((r) => r.key).join(","); const supp = S.records.filter((r) => r.core === false).length;
+      return eq(core + " | " + supp + " | " + (S.project.coreSel && S.project.coreSel.keys.length), "T1,T2,T6 | 3 | 3");
+    } finally { S.project = keepP; S.records = keepR; }
+  });
+  t("Gutachterteile: Punkte mit gleichem Abschnitt und überlappender Textstelle werden zusammengeführt", () => {
+    const q = "prediction models fail in adults with intellectual disability because they were excluded";
+    const m = mergeIssues([{ section: "Einleitung", quote: q, severity: "minor", issue_de: "Kausal formuliert.", part: "s1" }, { section: "Einleitung", quote: "models fail in adults with intellectual disability", severity: "major", issue_de: "Kausalaussage ohne Design.", part: "global" }, { section: "Fazit", quote: q, severity: "minor", issue_de: "Anderer Abschnitt.", part: "s5" }]);
+    return eq(m.length + " | " + m[0].severity + " | " + m[0].parts.join("+") + " | " + m[1].section, "2 | major | s1+global | Fazit");
+  });
   t("Modellliste erweiterbar", () => { const kc = S.settings.customModels; try { S.settings.customModels = [{ id: "test-model-x", name: "Testmodell", provider: "openai", inp: 1, out: 2 }]; const m = modelInfo("test-model-x"); return eq(m.name + "," + m.provider + "," + m.out + "," + !!modelInfo("gibt-es-nicht").unknown, "Testmodell,openai,2,true"); } finally { S.settings.customModels = kc; } });
   return out;
 }
@@ -7682,7 +7707,7 @@ function selfTestPanel() {
   return panel("Selbsttest", h("div", { class: "btn-row" },
       btn("Offline prüfen", () => { S.selftest = Object.assign({}, S.selftest, { offline: selfTestOffline(), at: nowISO() }); render(); }, { size: "sm", icon: "check" }),
       btn("Live prüfen", () => run("Selbsttest mit echten Publikationen", async (ctx) => { const live = await selfTestLiveCore(ctx); S.selftest = Object.assign({}, S.selftest, { live, at: nowISO() }); toast(live.every((x) => x.ok) ? "Live-Prüfung bestanden." : "Live-Prüfung mit Abweichungen, siehe Einstellungen.", live.every((x) => x.ok) ? "" : "bad"); }), { size: "sm", kind: "primary", icon: "search", run: true })),
-    h("p", { class: "small muted" }, "Prüft Zitierstil, Literaturimport, Belegprüfung, Passagensuche, Wortbudget, Revisionsprüfung und Abbildungen. Zitierstil und Belegprüfung laufen an fünf realen, über PubMed und DOI verifizierten Publikationen zu psychischer Gesundheit bei intellektueller Beeinträchtigung (Tapp et al., 2023; Melville et al., 2023; Cooper et al., 2007; El Baou et al., 2025; Böhm et al., 2019). Die Live-Prüfung ruft sie in PubMed, Crossref, OpenAlex und Europe PMC ab und vergleicht Metadaten und APA-Ausgabe. Sie verbraucht kein API-Guthaben."),
+    h("p", { class: "small muted" }, "Prüft Zitierstil, Literaturimport, Belegprüfung, Passagensuche, Wortbudget, Revisionsprüfung, Abbildungen, Rollen der Abschnitte, Gliederungsprüfung, Kernquellenauswahl und Zusammenführung der Gutachterteile. Zitierstil und Belegprüfung laufen an fünf realen, über PubMed und DOI verifizierten Publikationen zu psychischer Gesundheit bei intellektueller Beeinträchtigung (Tapp et al., 2023; Melville et al., 2023; Cooper et al., 2007; El Baou et al., 2025; Böhm et al., 2019). Die Live-Prüfung ruft sie in PubMed, Crossref, OpenAlex und Europe PMC ab und vergleicht Metadaten und APA-Ausgabe. Sie verbraucht kein API-Guthaben."),
     list("Offline", st.offline), list("Live", st.live));
 }
 /* ================= Boot ================= */

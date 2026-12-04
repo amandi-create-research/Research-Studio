@@ -7,6 +7,7 @@ const firstSentences = (t) => String(t).split(/(?<=[.!?])\s+/).filter(Boolean);
 
 function kindOf(prompt) {
   const k = [
+    [/TASK: Check the frame of the manuscript/, "framing"], [/TASK: Score the frame of the manuscript/, "quality"],
     [/meticulous managing editor/, "verify"], [/A check of the revised section found/, "repair"], [/TASK: Revise the section/, "revise"],
     [/TASK: Condense this section/, "condense"], [/Expand it to about/, "expand"], [/TASK: Write the section/, "write"],
     [/You are Reviewer ([ABCX]) \(/, "reviewer"], [/You are the handling editor/, "editor"], [/Fact-check each CLAIM/, "claims"], [/Classify each SENTENCE/, "classify"],
@@ -179,6 +180,15 @@ function makeResponder(state) {
         return JSON.stringify(items.map((id, i) => ({ item: id, status: i === 2 ? "not reported" : "reported", section: "Introduction", quote: i === 0 ? real.split(" ").slice(0, 8).join(" ") : "", note_de: "" })));
       }
       case "ask": return "Antwort [Q1].";
+      case "framing": {
+        /* v2.5 framing check; state.framingNo simulates a conclusion that does not answer the question of the opening */
+        const co = (prompt.match(/CONCLUDING SECTION "([^"]+)"/) || [])[1] || "Conclusions";
+        if (state.framingNo) return JSON.stringify({ aim_statement_present: true, question: "Begrenzt der Ausschluss von Menschen mit intellektueller Beeinträchtigung die Validität der Vorhersagemodelle?", answer_in_conclusion: "", match: "no",
+          new_claims_in_conclusion: ["Ein jährliches Screening ab dem 40. Lebensjahr ist angezeigt."], promise_not_kept: ["Die Einleitung kündigt eine Antwort auf die Validitätsfrage an; das Fazit gibt sie nicht."],
+          instructions_de: [{ section: co, instruction: "Beantworte im ersten Satz die Frage der Einleitung ausdrücklich mit den Begriffen Ausschluss und Validität." }, { section: co, instruction: "Streiche die neue Empfehlung zum jährlichen Screening." }], scores: [2, 2, 2, 2, 2, 0, 1, 0, 1, 1] });
+        return JSON.stringify({ aim_statement_present: true, question: "Begrenzt der Ausschluss die Validität der Vorhersagemodelle?", answer_in_conclusion: "Der Ausschluss begrenzt die Validität der Vorhersagemodelle.", match: "yes", new_claims_in_conclusion: [], promise_not_kept: [], instructions_de: [], scores: [2, 2, 2, 2, 2, 2, 2, 2, 1, 2] });
+      }
+      case "quality": return JSON.stringify({ scores: Array.from({ length: 10 }, (x, i) => ({ n: i + 1, score: (i + 1) % 3 === 0 ? 1 : 2, note_de: "geprüft" })), summary_de: "Rahmung überwiegend gelungen." });
     }
     return "{}";
   };

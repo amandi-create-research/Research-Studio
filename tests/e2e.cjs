@@ -657,6 +657,64 @@ const respond = makeResponder(state);
     return { o: /ORIENTATION FOR THE OPENING FROM MODEL ARTICLES[^]*state the aim/.test(o), c: /ORIENTATION FOR THE CONCLUSION FROM MODEL ARTICLES/.test(c), b: /ORIENTATION FOR THE (OPENING|CONCLUSION)/.test(b), an: /"intro_moves": \{"moves": \[string\], "paragraphs": number, "last_paragraph": string\}/.test(an) && /conclusion_moves/.test(an), st: /"intro_moves": string/.test(stp) && /Opening moves: x → y/.test(stp) };
   });
   ok("L Struktur", "Vorbildartikel: Züge von Einleitung und Fazit werden ausgewertet, verallgemeinert und nur an diese beiden Rollen gegeben", l6.o && l6.c && !l6.b && l6.an && l6.st, JSON.stringify(l6));
+  /* ===================== v2.5 Part 4: framing check and quality measurement ===================== */
+  const afterL = state.calls.slice(lc0); const fIdx = afterL.findIndex((c) => c.kind === "framing"); const wIdx = afterL.findIndex((c) => c.kind === "write" && c.sec === "Zwei Befundlinien");
+  const frReq = state.requests.find((r) => r.kind === "framing"); const frP = fIdx >= 0 ? afterL[fIdx].prompt : "";
+  const m0 = await page.evaluate(() => ({ b1: (S.sections.s_b1.text.split(/\n\s*\n/)[0] || "").slice(0, 80) }));
+  ok("M Rahmung", "Nach „Manuskript schreiben“ läuft die Klammerprüfung (Profil framing: 1500 sichtbare Tokens, Denkstufe niedrig) mit Einleitung, Fazit und Gliederung, ohne den Text des Hauptteils", fIdx > wIdx && wIdx >= 0 && frReq && frReq.max_tokens === 4000 && frReq.effort === "low"
+    && /OPENING SECTION "Einleitung"/.test(frP) && /CONCLUDING SECTION "Fazit"/.test(frP) && /OUTLINE OF THE MANUSCRIPT/.test(frP) && /RUBRIC \(0 = missing, 1 = partly met, 2 = met\):\n1\. Opening: Justifies the relevance/.test(frP) && !frP.includes(m0.b1), JSON.stringify({ fIdx, wIdx, max: frReq && frReq.max_tokens, effort: frReq && frReq.effort }));
+  /* simulated answer: the conclusion does not answer the question */
+  state.framingNo = true;
+  await page.evaluate(() => { S.view = "project"; S.stage = "manuskript"; render(); document.querySelector("#fr-check").click(); }); await idle();
+  const m1 = await page.evaluate(() => { const f = S.project.framing; const note = (document.querySelector("#fr-note") || {}).textContent || "";
+    return { match: f.match, n: f.instructions.length, sec: f.instructions.map((x) => x.section), score: f.score, pv: f.promptVersion, txt: /Das Fazit beantwortet die Frage der Einleitung nicht/.test(note) && /Anweisungen/.test(note) && /Rubrik 13 von 20 Punkten/.test(note), revise: !!document.querySelector("#fr-revise"), todo: framingTodo(S.project).filter((x) => !x.keys).map((x) => x.sec.heading) }; });
+  ok("M Rahmung", "checkFraming erkennt bei simulierter Antwort ein Fazit, das die Frage nicht beantwortet, und erzeugt Anweisungen; Hinweis mit „Rahmung überarbeiten“ in der Etappe Manuskript", m1.match === "no" && m1.n === 2 && m1.sec.every((x) => x === "Fazit") && m1.score === 13 && m1.pv === "2.5.0" && m1.txt && m1.revise && m1.todo.length === 2 && m1.todo.every((x) => x === "Fazit"), JSON.stringify(m1));
+  await page.locator("#fr-note").locator("xpath=ancestor::section[1]").screenshot({ path: path.join(OUT, "shots", "26-rahmung.png") });
+  /* "Rahmung überarbeiten": instructions through reviseCore, then a new check */
+  state.framingNo = false; const mc1 = state.calls.length;
+  await page.evaluate(() => document.querySelector("#fr-revise").click()); await idle();
+  const m3calls = state.calls.slice(mc1).map((c) => [c.kind, c.sec]); const revP = (state.calls.slice(mc1).find((c) => c.kind === "revise") || {}).prompt || "";
+  const m3 = await page.evaluate(() => ({ match: S.project.framing.match, pv: S.sections.s_c.promptVersion, hist: ((S.sections.s_c.history || [])[0] || {}).pv, note: S.sections.s_c.note, todoN: framingTodo(S.project).filter((x) => !x.keys).length }));
+  ok("M Rahmung", "„Rahmung überarbeiten“ setzt die Anweisungen über reviseCore im Fazit um und prüft danach erneut", m3calls.length >= 2 && m3calls[0][0] === "revise" && m3calls[0][1] === "Fazit" && /Beantworte im ersten Satz die Frage der Einleitung/.test(revP) && /Streiche die neue Empfehlung/.test(revP) && m3calls[m3calls.length - 1][0] === "framing" && !m3calls.some((c) => c[0] === "revise" && c[1] !== "Fazit") && m3.match === "yes" && /Rahmung überarbeitet/.test(m3.note) && m3.todoN === 0, JSON.stringify({ m3calls, m3 }));
+  /* abstract: hint while the check is missing or outdated; question and answer go into the prompt */
+  const m7 = await page.evaluate(() => {
+    const p = S.project; S.stage = "manuskript"; render(); const fresh = !document.querySelector("#abs-frame"); const pa = promptAbstract(p, msPlainText(false));
+    const sb = S.sections.s_b2; const keepB = sb.text; sb.text = keepB + " Ergänzung."; render(); const hint = /seit der Klammerprüfung geändert/.test((document.querySelector("#abs-frame") || {}).textContent || ""); const btnTitle = (document.querySelector("#ms-abs-btn") || {}).title || "";
+    const pa2 = promptAbstract(p, msPlainText(false));
+    const sc = S.sections.s_c; const keepC = sc.text; sc.text = keepC + " Ergänzung im Fazit."; const pa3 = promptAbstract(p, msPlainText(false)); sc.text = keepC; sb.text = keepB;
+    const keepF = p.framing; p.framing = null; render(); const none = /noch nicht gelaufen/.test((document.querySelector("#abs-frame") || {}).textContent || ""); p.framing = keepF; render(); const gone = !document.querySelector("#abs-frame");
+    return { fresh, q: /FRAME OF THE MANUSCRIPT \(from the framing check\): The opening states the aim or question as: "Begrenzt der Ausschluss/.test(pa) && /The conclusion answers it with: "Der Ausschluss begrenzt/.test(pa), hint, btnTitle, body: /from the framing check/.test(pa2), fallback: /FRAME OF THE MANUSCRIPT: Last paragraph of the opening/.test(pa3), none, gone };
+  });
+  ok("M Rahmung", "Abstract: Hinweis, solange die Klammerprüfung fehlt oder das Manuskript sich seither geändert hat; promptAbstract erhält Frage der Einleitung und Antwort des Fazits", m7.fresh && m7.q && m7.hint && /nicht mehr aktuell/.test(m7.btnTitle) && m7.body && m7.fallback && m7.none && m7.gone, JSON.stringify(m7));
+  /* key cited only in the conclusion, recognised without a model call */
+  const mc2 = state.calls.length;
+  const m2 = await page.evaluate(() => {
+    const p = S.project; const used = new Set(); for (const x of p.outline) keysInText(secText(x)).forEach((k) => used.add(k)); const base = conclusionOnlyKeys(p);
+    const k = S.records.map((r) => r.key).find((x) => !used.has(x)); const sc = S.sections.s_c; const keep = sc.text; sc.text = keep + " Ein weiterer Hinweis [@" + k + "].";
+    const only = conclusionOnlyKeys(p); render(); const el = document.querySelector("#fr-keys"); const todo = framingTodo(p); const btn = !!document.querySelector("#fr-revise");
+    sc.text = keep; render();
+    return { k, base, only: only.filter((x) => !base.includes(x)), shown: !!el && el.textContent.includes(k), todo: todo.map((x) => [x.sec.heading, (x.keys || []).join()]), btn };
+  });
+  ok("M Rahmung", "Ein Key, der nur im Fazit vorkommt, wird ohne Modellaufruf erkannt, als Hinweis gezeigt und in „Rahmung überarbeiten“ aufgenommen", m2.only.length === 1 && m2.only[0] === m2.k && m2.shown && m2.btn && m2.todo.some((x) => x[0] === "Fazit" && x[1] === m2.k) && state.calls.length === mc2, JSON.stringify(m2));
+  /* global pass: structure and framing focus for C and X */
+  const m4 = await page.evaluate(() => { const p = S.project; const c = promptReviewGlobal(p, "C", "submission"), x = promptReviewGlobal(p, "X", "single"), a = promptReviewGlobal(p, "A", "submission");
+    return { c: /STRUCTURE AND FRAMING FOCUS/.test(c) && /10\. Conclusion: Ends with a sentence that names the significance/.test(c), x: /STRUCTURE AND FRAMING FOCUS/.test(x) && /4\. Opening: States the aim/.test(x), a: /STRUCTURE AND FRAMING FOCUS/.test(a), dfg: /no opening and no conclusion of its own/.test(reviewExtraGlobal(Object.assign({}, p, { type: "dfg" }), "C", "submission")), disc: /RUBRIC FOR THE CONCLUSION/.test(reviewExtraGlobal(Object.assign({}, p, { type: "ch_discussion" }), "X", "single")) }; });
+  ok("M Rahmung", "Gesamtdurchgang: Gutachter C und X erhalten den Fokus Aufbau und Rahmung mit FRAMING_RUBRIC, Gutachter A nicht; ohne eigene Rahmung nur Überschriften, Proportionen und Übergänge", m4.c && m4.x && !m4.a && m4.dfg && m4.disc, JSON.stringify(m4));
+  /* quality check with the rubric: score, date, project and prompt version; preferred with the second model */
+  const m5 = await page.evaluate(() => { S.settings.modelSecond = "claude-sonnet-5-5"; S.settings.qualityRuns = []; openSettings(); const b = document.querySelector("#qc-run"); const dis = !b || b.disabled; if (b) b.click(); return { dis }; });
+  await idle();
+  const m5b = await page.evaluate(() => { const r = (S.settings.qualityRuns || [])[0] || {}; render(); const rows = document.querySelectorAll("#qc-table tbody tr").length; const csv = qualityCsv(); S.settings.modelSecond = ""; S.view = "project"; render();
+    return { score: r.score, max: r.max, pv: r.promptVersion, pid: r.projectId === S.project.id, at: !!r.at, items: (r.items || []).length, rows, head: csv.split("\r\n")[0], row: csv.split("\r\n")[1] }; });
+  const qReq = state.requests.filter((r) => r.kind === "quality").pop();
+  ok("M Rahmung", "Qualitätsprüfung unter Einstellungen › Erweitert speichert Punktwert (FRAMING_RUBRIC), Datum, Projekt und PROMPT_VERSION; Zweitmodell bevorzugt; Tabelle und CSV-Export", !m5.dis && m5b.score === 17 && m5b.max === 20 && m5b.items === 10 && m5b.pv === "2.5.0" && m5b.pid && m5b.at && qReq && qReq.model === "claude-sonnet-5-5" && m5b.rows === 1 && /Prompt-Version/.test(m5b.head) && /;17;20;/.test(m5b.row) && /;2\.5\.0;/.test(m5b.row), JSON.stringify({ m5, m5b, model: qReq && qReq.model }));
+  /* prompt version with every written or revised section and in the AI log */
+  const m6 = await page.evaluate(async () => {
+    const logs = await loadAiLogs(S.project.id); const au = buildAudit(logs);
+    const secPv = ["s_b1", "s_d", "s_c", "s_o"].map((id) => S.sections[id].promptVersion);
+    await openProject("p_legacy24roles"); const legacy = S.project.framing;
+    return { secPv, logs: logs.length, allPv: logs.every((l) => l.promptVersion === "2.5.0"), audit: au.aiCalls.every((c) => c.promptVersion === "2.5.0") && au.sections["Fazit"].promptVersion === "2.5.0", legacy };
+  });
+  ok("M Rahmung", "PROMPT_VERSION 2.5.0 wird mit jedem geschriebenen oder revidierten Abschnitt und im KI-Protokoll gespeichert; altes Projekt öffnet ohne Klammerprüfung", m6.secPv.every((x) => x === "2.5.0") && m6.logs > 10 && m6.allPv && m6.audit && m6.legacy === null && m3.hist === "2.5.0" && m3.pv === "2.5.0", JSON.stringify(Object.assign({}, m6, { hist: m3.hist })));
   ok("Regression", "Keine JavaScript-Fehler im gesamten Durchlauf", !errs.length, errs.slice(0, 3).join(" || "));
   const bad = results.filter((r) => !r.ok);
   fs.writeFileSync(path.join(OUT, "results.json"), JSON.stringify({ at: new Date().toISOString(), passed: results.length - bad.length, total: results.length, results, metrics, mock: true }, null, 1));

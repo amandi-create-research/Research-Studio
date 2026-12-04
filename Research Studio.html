@@ -526,6 +526,9 @@ const fixedOutlineOf = (p) => FIXED_OUTLINES[typeInfo(p.type).fixed] || null;
 const secHeadOnly = (sec) => !!(sec && sec.headingOnly);
 const secIsEmpty = (sec) => !secHeadOnly(sec) && !(S.sections[sec.id] && S.sections[sec.id].text);
 const APP_VERSION = "2.5";
+/* version of the prompts sent to the language models; stored with every written or revised section and every logged call,
+   so that quality checks can be compared across prompt changes (raise the last digit for wording changes, the middle one for new rules) */
+const PROMPT_VERSION = "2.5.0";
 const TYPE_GROUPS = [["review", "Übersichtsarbeiten und Artikel"], ["format", "Weitere Publikationsformate"], ["chapter", "Kapitel einer Qualifikationsarbeit"]];
 const typeInfo = (type) => TYPES[type] || TYPES.narrative;
 const TYPE_HINTS = {
@@ -1276,6 +1279,8 @@ const TASK_PROFILES = {
   review: { de: "Fachgutachten (ganzes Manuskript)", tier: "complex", out: 8000, effort: "medium" },
   review_section: { de: "Fachgutachten je Abschnitt", tier: "complex", out: 2500, effort: "low" },
   review_global: { de: "Fachgutachten Gesamtdurchgang", tier: "complex", out: 3500, effort: "medium" },
+  framing: { de: "Klammerprüfung Einleitung und Fazit", tier: "complex", out: 1500, effort: "low" },
+  quality: { de: "Qualitätsprüfung der Rahmung", tier: "complex", out: 2000, effort: "low" },
   editor: { de: "Herausgebersynthese", tier: "complex", out: 4000, effort: "low" },
   claims: { de: "Aussagen gegen Quellen prüfen", tier: "default", out: 4000, effort: "low", cache: true },
   classify: { de: "Aussagen klassifizieren", tier: "quick", out: 3000, effort: "low", cache: true },
@@ -1301,7 +1306,7 @@ const STAGES = [
   { id: "plan", de: "Synthese und Argumentationsplan", tasks: ["synthesis", "visuals", "structure", "modelanalysis"], tier: "complex", why: "Bestimmt Gliederung, Überschriften und Argumentationslinie des Manuskripts." },
   { id: "write", de: "Manuskript schreiben", tasks: ["write", "expand", "condense", "abstract", "style"], tier: "complex", why: "Die sprachliche und argumentative Qualität des Textes hängt vor allem hiervon ab." },
   { id: "check", de: "Aussagen- und Quellenprüfung", tasks: ["claims", "classify", "verify", "ask", "journal", "reporting"], tier: "default", why: "Vergleicht Sätze mit Quellen; viele kurze Anfragen." },
-  { id: "review", de: "Gutachten", tasks: ["review", "review_section", "review_global"], tier: "complex", why: "Kritische Lektüre des ganzen Manuskripts; braucht ein starkes Modell, aber kein langes Nachdenken." },
+  { id: "review", de: "Gutachten", tasks: ["review", "review_section", "review_global", "framing", "quality"], tier: "complex", why: "Kritische Lektüre des ganzen Manuskripts; braucht ein starkes Modell, aber kein langes Nachdenken." },
   { id: "revise", de: "Herausgebersynthese und Revision", tasks: ["editor", "revise"], tier: "complex", why: "Setzt die Gutachterpunkte gezielt im Text um." },
 ];
 const STAGE_OF = Object.fromEntries(STAGES.flatMap((g) => g.tasks.map((t) => [t, g.id])));
@@ -1530,7 +1535,7 @@ function addUsage(model, u, meta) {
 function logAI(entry) {
   const p = S.project; if (!p) return;
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-  const doc = Object.assign({ id, at: nowISO(), stage: S.stage, task: (S.busy && S.busy.label) || "", taskId: S.curTask ? S.curTask.id : "", modelName: modelInfo(entry.model).name }, entry);
+  const doc = Object.assign({ id, at: nowISO(), stage: S.stage, task: (S.busy && S.busy.label) || "", taskId: S.curTask ? S.curTask.id : "", modelName: modelInfo(entry.model).name, promptVersion: PROMPT_VERSION }, entry);
   Store.save(P.ailog(p.id, id), doc).catch(() => {});
 }
 async function cacheGet(key) { if (!S.project || !(S.settings.useCache !== false)) return null; try { return await Store.get(P.cacheItem(S.project.id, key)); } catch { return null; } }
@@ -2227,6 +2232,24 @@ const ROLE_RULES = {
   discussion: "ROLE OF THIS SECTION: discussion. Interpret the findings presented earlier against the wider literature, explain contradictions, and state the contribution and the limits of the evidence and of the argument. Do not restate results paragraph by paragraph.",
   lead_in: "ROLE OF THIS SECTION: lead-in to the sub-sections that follow. In two or three sentences, state the claim this part of the manuscript develops and how its sub-sections build it. Do not anticipate their evidence and do not list their headings.",
 };
+/* v2.5: rubric for opening and conclusion; used by the framing check, the global reviewer pass and the quality check.
+   Each criterion scores 0 (missing), 1 (partly met) or 2 (met); at most 20 points. */
+const FRAMING_RUBRIC = [
+  { n: 1, part: "opening", en: "Justifies the relevance of the subject with cited key findings.", de: "Einleitung: Relevanz des Gegenstands mit belegten Kernbefunden begründet." },
+  { n: 2, part: "opening", en: "Presents the state of knowledge only as far as it justifies the gap.", de: "Einleitung: Stand des Wissens nur so weit dargestellt, wie er die Lücke begründet." },
+  { n: 3, part: "opening", en: "Names the gap or the unresolved problem precisely.", de: "Einleitung: Lücke oder ungelöstes Problem präzise benannt." },
+  { n: 4, part: "opening", en: "States the aim, question or thesis explicitly in its last paragraph.", de: "Einleitung: Ziel, Frage oder These ausdrücklich im letzten Absatz." },
+  { n: 5, part: "opening", en: "Anticipates no findings of the body.", de: "Einleitung: keine Befunde des Hauptteils vorweggenommen." },
+  { n: 6, part: "conclusion", en: "Answers the question of the opening with its key terms.", de: "Fazit: beantwortet die Frage der Einleitung mit deren Schlüsselbegriffen." },
+  { n: 7, part: "conclusion", en: "Condenses the main findings without repeating sentences.", de: "Fazit: verdichtet die tragenden Befunde, ohne Sätze zu wiederholen." },
+  { n: 8, part: "conclusion", en: "Introduces no new findings and no new sources.", de: "Fazit: keine neuen Befunde und keine neuen Quellen." },
+  { n: 9, part: "conclusion", en: "Names at most three concrete, prioritised consequences.", de: "Fazit: höchstens drei konkrete, priorisierte Konsequenzen." },
+  { n: 10, part: "conclusion", en: "Ends with a sentence that names the significance beyond the single finding.", de: "Fazit: Schlusssatz benennt die Bedeutung über den Einzelbefund hinaus." },
+];
+const FRAMING_MAX = FRAMING_RUBRIC.length * 2;
+const framingRubricText = (part) => FRAMING_RUBRIC.filter((c) => !part || c.part === part).map((c) => c.n + ". " + (c.part === "opening" ? "Opening" : "Conclusion") + ": " + c.en).join("\n");
+/* focus of reviewers C and X in the global pass (1.3 b); no additional reviewer role */
+const FRAMING_FOCUS = "STRUCTURE AND FRAMING FOCUS: In addition to your own criteria, assess explicitly and raise an issue wherever one of these fails: the funnel of the opening (relevance, state of knowledge only as far as it justifies the gap, the gap, the aim), the aim statement in the last paragraph of the opening, the sequence of headings as a line of argument, the proportions of the sections, the transitions between sections, the bracket between opening and conclusion (the conclusion answers the question of the opening with its key terms), and new findings or new sources in the conclusion.";
 const ANTI_GENERIC_FRAME = " Exceptions: the aim statement at the end of the opening section and the condensed recapitulation in the conclusion are required and do not count as announcements or summaries.";
 const isFrameRole = (r) => r === "opening" || r === "conclusion";
 const antiGeneric = (sec) => ANTI_GENERIC + (sec && isFrameRole(secRole(S.project, sec)) ? ANTI_GENERIC_FRAME : "");
@@ -2676,10 +2699,10 @@ function promptVisuals(p, inc, lv = PROMPT_LEVELS[0]) {
 function promptAbstract(p, msText) {
   const t = typeInfo(p.type); const max = absLimit(p);
   return [ctxBlock(p), styleBlock(), clarityBlock(), ANTI_GENERIC,
-    "MANUSCRIPT:\n" + trunc(msText, 120000),
+    "MANUSCRIPT:\n" + trunc(msText, 120000), frameForAbstract(p),
     "TASK: Write the abstract in " + langName(p) + ", at most " + max + " words (binding). " + (t.absTask ? t.absTask + " If the author guidelines require a different structure, follow them." : "Use the structure required by the author guidelines if given, otherwise Background, Methods, Results, Conclusions as labelled paragraphs.") + " No citations. Report only numbers that appear in the manuscript. Also propose three precise titles and 4 to 6 keywords.",
     'Reply with only JSON: {"title_suggestions": [string, string, string], "abstract": string, "keywords": [string]}',
-  ].join("\n\n");
+  ].filter(Boolean).join("\n\n");
 }
 function promptReview(p, msText, legend) {
   return [
@@ -3152,9 +3175,9 @@ function buildAudit(aiLogs) {
     screening: S.records.map((r) => ({ key: r.key, title: r.title, year: r.year, doi: r.doi, pmid: r.pmid, origin: r.origin, sources: r.sources, metadata: r.verified, decision: r.screen && r.screen.decision, aiDecision: r.screen && r.screen.ai, by: r.screen && r.screen.by, stage: r.screen && r.screen.stage, relevance: r.screen && r.screen.relevance, reason: r.screen && r.screen.reason, at: r.screen && r.screen.at })),
     extraction: S.records.filter((r) => r.extraction).map((r) => ({ key: r.key, extraction: r.extraction, evidence: r.evidence, fulltext: r.fulltext || false })),
     synthesis: p.synthesis, outline: p.outline, asks: p.asks || [],
-    sections: Object.fromEntries((p.outline || []).map((s) => [s.heading, { current: (S.sections[s.id] || {}).text || "", updatedAt: (S.sections[s.id] || {}).updatedAt, note: (S.sections[s.id] || {}).note, history: (S.sections[s.id] || {}).history || [] }])),
+    sections: Object.fromEntries((p.outline || []).map((s) => [s.heading, { current: (S.sections[s.id] || {}).text || "", updatedAt: (S.sections[s.id] || {}).updatedAt, note: (S.sections[s.id] || {}).note, promptVersion: (S.sections[s.id] || {}).promptVersion || null, history: (S.sections[s.id] || {}).history || [] }])),
     review: S.review, events: (S.log && S.log.entries) || [],
-    aiCalls: (aiLogs || []).map((l) => ({ at: l.at, stage: l.stage, task: l.task, tier: l.tier, provider: l.provider, model: l.model, usage: l.usage, cost: l.cost, ms: l.ms, stop: l.stop, error: l.error, prompt: l.prompt, response: l.response })),
+    aiCalls: (aiLogs || []).map((l) => ({ at: l.at, stage: l.stage, task: l.task, promptVersion: l.promptVersion || null, tier: l.tier, provider: l.provider, model: l.model, usage: l.usage, cost: l.cost, ms: l.ms, stop: l.stop, error: l.error, prompt: l.prompt, response: l.response })),
   };
 }
 
@@ -3396,14 +3419,16 @@ function logEvent(text) {
   if (S.log.entries.length > 400) S.log.entries = S.log.entries.slice(-400);
   const pid = S.project.id; clearTimeout(logTimer); logTimer = setTimeout(() => Store.save(P.part(pid, "log"), S.log).catch(() => {}), 600);
 }
-function setSectionText(sid, text, note, flags) {
+function setSectionText(sid, text, note, flags, byAI) {
   const s = S.sections[sid] || { history: [] };
-  s.text = text; s.updatedAt = nowISO(); s.note = note || ""; s.flags = (flags || []).filter(Boolean); S.sections[sid] = s; saveSectionSoon(sid, 50);
+  s.text = text; s.updatedAt = nowISO(); s.note = note || ""; s.flags = (flags || []).filter(Boolean);
+  if (byAI) s.promptVersion = PROMPT_VERSION;
+  S.sections[sid] = s; saveSectionSoon(sid, 50);
 }
 function pushHistory(sid, note) {
   const s = S.sections[sid]; if (!s || !s.text) return "";
   const id = uid();
-  s.history = [{ id, at: nowISO(), text: s.text, note: note || s.note || "" }, ...(s.history || [])].slice(0, 30);
+  s.history = [{ id, at: nowISO(), text: s.text, note: note || s.note || "", pv: s.promptVersion || "" }, ...(s.history || [])].slice(0, 30);
   return id;
 }
 async function getFulltext(key) {
@@ -4420,8 +4445,10 @@ function stageManuskript() {
   const OW = O.filter((s) => !s.headingOnly); const written = OW.filter((s) => S.sections[s.id] && S.sections[s.id].text).length;
   const isArt = TYPES[p.type].kind === "article";
   p.ms = p.ms || { title: "", abstract: "", keywords: "" };
-  const meta = panel(isArt ? "Titel und Abstract" : "Titel", isArt ? btn(p.ms.abstract ? "Abstract neu" : "Abstract und Titel vorschlagen", doAbstract, { icon: "spark", run: true, size: "sm", disabled: locked || !written }) : null,
+  const frameStale = isArt && framingStale(p);
+  const meta = panel(isArt ? "Titel und Abstract" : "Titel", isArt ? btn(p.ms.abstract ? "Abstract neu" : "Abstract und Titel vorschlagen", doAbstract, { icon: "spark", run: true, size: "sm", id: "ms-abs-btn", disabled: locked || !written, title: frameStale ? "Die Klammerprüfung ist " + (p.framing ? "nicht mehr aktuell" : "noch nicht gelaufen") : "" }) : null,
     h("div", { class: "stack" },
+      frameStale ? h("div", { class: "note warn small", id: "abs-frame" }, h("div", null, (p.framing ? "Das Manuskript hat sich seit der Klammerprüfung geändert." : "Die Klammerprüfung von Einleitung und Fazit ist noch nicht gelaufen.") + " Prüfe zuerst die Rahmung, damit Abstract, Einleitung und Fazit dieselbe Zielformulierung und dieselbe Kernaussage tragen."), h("div", { class: "btn-row", style: "margin-top:6px" }, btn("Rahmung prüfen", doFraming, { size: "sm", run: true, id: "abs-frame-check", disabled: locked }))) : null,
       field("Titel des Manuskripts", inp(p.ms.title || p.title, (v) => { p.ms.title = v; saveProjectSoon(); }, { id: "ms-title" })),
       (p.ms.titleSuggestions || []).length ? h("div", { class: "row small" }, h("span", { class: "muted" }, "Vorschläge:"), p.ms.titleSuggestions.map((t) => h("button", { type: "button", class: "chip btnchip", onclick: () => { p.ms.title = t; saveProjectSoon(); render(); } }, t))) : null,
       isArt ? field("Abstract", ta(p.ms.abstract, (v) => { p.ms.abstract = v; saveProjectSoon(); const el = $("#abs-wc"); if (el) el.textContent = words(v) + " Wörter"; }, { id: "ms-abs", rows: 7 }), h("span", { id: "abs-wc" }, words(p.ms.abstract) + " Wörter")) : null,
@@ -4437,7 +4464,7 @@ function stageManuskript() {
       h("div", { class: "stack-s", style: "margin-top:10px" }, h("label", { class: "check small" }, h("input", { type: "checkbox", checked: !!p.describeWorkflow, onchange: (e) => { p.describeWorkflow = e.target.checked; rebalanceMethods(p); saveProjectSoon(); render(); } }), "KI-Unterstützung und Arbeitsablauf der App im Methodenteil beschreiben und im Gutachten bewerten"),
         h("div", { class: "hint", style: "max-width:76ch" }, "Ausgeschaltet beschreibt der Text Suche, Screening und Extraktion neutral, nennt keine KI und wertet die Zahl der Datenbanken nicht als Limitation; das Gutachten greift diese Punkte nicht auf. Wer gescreent und extrahiert hat, ergänzt du selbst. Den Vorschlag für die KI-Offenlegung findest du weiterhin im Export."))),
     !O.length ? empty(p.type === "ch_methods" ? "Lass " + AIN() + " eine Gliederung nach dem passenden Berichtsstandard vorschlagen oder lege Abschnitte in der Gliederung an." : "Noch keine Gliederung. Erstelle sie in der Etappe Synthese.") : null);
-  return stageShell("manuskript", AIN() + " schreibt jeden Abschnitt aus deiner Evidenztabelle. Zitationen verweisen nur auf Datensätze deiner Bibliothek; ein Klick zeigt die Quelle.", [meta, tools, h("div", null, O.map((s) => sectionCard(s, ctx, locked)))]);
+  return stageShell("manuskript", AIN() + " schreibt jeden Abschnitt aus deiner Evidenztabelle. Zitationen verweisen nur auf Datensätze deiner Bibliothek; ein Klick zeigt die Quelle.", [meta, tools, framingPanel(p, locked), h("div", null, O.map((s) => sectionCard(s, ctx, locked)))]);
 }
 function sectionCard(sec, ctx, locked) {
   if (sec.headingOnly) return h("div", { class: "sec", style: "padding:12px 20px;background:var(--sheet-2);box-shadow:none" }, h("div", { class: "between" }, h("h3", { style: "font-size:" + (sec.level === 2 ? "16" : "18") + "px;font-weight:650" }, sec.heading), sec.refs ? chip("wird beim Export aus den Zitationen erzeugt", "acc") : chip("Überschrift der Vorlage")));
@@ -4450,7 +4477,7 @@ function sectionCard(sec, ctx, locked) {
     : has ? h("div", { class: "ms", id: "ms-" + sec.id }, richText(s.text, ctx, p.lang)) : h("div", { id: "ms-" + sec.id }, empty(sec.purpose_de || "Noch leer."));
   return h("div", { class: "sec" },
     h("div", { class: "sec-h" },
-      h("div", { style: "min-width:0" }, h("h3", { class: sec.level === 2 ? "l2" : "" }, sec.heading), h("div", { class: "row small muted", style: "margin-top:4px" }, h("span", { id: "wc-" + sec.id, class: "mono" }, w + " / " + sec.target_words + " Wörter"), h("span", { class: "wbar" + (over ? " over" : ""), title: "Obergrenze " + limit + " Wörter" }, h("i", { style: "width:" + Math.min(100, Math.round(w / Math.max(1, sec.target_words) * 100)) + "%" })), over ? chip("über der Obergrenze von " + limit, "warn") : null, s.note ? h("span", null, s.note) : null)),
+      h("div", { style: "min-width:0" }, h("h3", { class: sec.level === 2 ? "l2" : "" }, sec.heading), h("div", { class: "row small muted", style: "margin-top:4px" }, h("span", { id: "wc-" + sec.id, class: "mono" }, w + " / " + sec.target_words + " Wörter"), h("span", { class: "wbar" + (over ? " over" : ""), title: "Obergrenze " + limit + " Wörter" }, h("i", { style: "width:" + Math.min(100, Math.round(w / Math.max(1, sec.target_words) * 100)) + "%" })), over ? chip("über der Obergrenze von " + limit, "warn") : null, s.note ? h("span", { title: s.promptVersion ? "Prompt-Version " + s.promptVersion : "" }, s.note) : null)),
       h("div", { class: "btn-row" },
         btn(has ? "Neu schreiben" : "Schreiben", () => doWrite(sec), { size: "sm", icon: "spark", run: true, kind: has ? "ghost" : "primary", disabled: locked }),
         has ? btn("Überarbeiten", () => { S.reviseOpen = S.reviseOpen === sec.id ? null : sec.id; render(); }, { size: "sm", kind: "ghost", disabled: !!S.busy }) : null,
@@ -4490,7 +4517,7 @@ function doTransition(sec) {
     const lost = [...keysInText(para)].filter((k) => !keysInText(np).has(k));
     if (res.truncated || !np || parasOf(np).length !== 1 || lost.length || words(np) > budget + 10) { toast("Der angepasste Übergang wurde nicht übernommen" + (lost.length ? ", weil Zitationen entfallen wären (" + lost.join(", ") + ")" : "") + ". Der Abschnitt bleibt unverändert.", "bad"); return; }
     chunks[idx] = np; pushHistory(sec.id, "vor Übergangsanpassung");
-    setSectionText(sec.id, chunks.join("\n\n"), "Übergang angepasst (" + (tr.side === "end" ? "letzter" : "erster") + " Absatz)");
+    setSectionText(sec.id, chunks.join("\n\n"), "Übergang angepasst (" + (tr.side === "end" ? "letzter" : "erster") + " Absatz)", undefined, true);
     delete S.sections[sec.id].transition; saveSectionSoon(sec.id, 50);
     if (S.review) { S.review.claimsStale = true; saveReviewSoon(); }
     logEvent("Übergang angepasst: " + sec.heading + " (" + (tr.side === "end" ? "letzter" : "erster") + " Absatz, nach Revision von „" + tr.heading + "“)");
@@ -4498,7 +4525,7 @@ function doTransition(sec) {
 }
 function showVersions(sec) {
   const s = S.sections[sec.id];
-  modal("Versionen · " + sec.heading, h("div", { class: "stack" }, (s.history || []).map((v, i) => h("div", { class: "rec" }, h("div", { class: "between" }, h("span", { class: "small" }, fmtDate(v.at) + (v.note ? " · " + v.note : "") + " · " + words(v.text) + " Wörter"),
+  modal("Versionen · " + sec.heading, h("div", { class: "stack" }, (s.history || []).map((v, i) => h("div", { class: "rec" }, h("div", { class: "between" }, h("span", { class: "small" }, fmtDate(v.at) + (v.note ? " · " + v.note : "") + " · " + words(v.text) + " Wörter" + (v.pv ? " · Prompt-Version " + v.pv : "")),
     btn("Wiederherstellen", () => { const cur = s.text; s.history.splice(i, 1); if (cur) s.history = [{ at: nowISO(), text: cur, note: "vor Wiederherstellung" }, ...s.history].slice(0, 30); setSectionText(sec.id, v.text, "wiederhergestellt"); $("#modal").hidden = true; render(); }, { size: "xs" })),
     h("div", { class: "small muted" }, trunc(v.text, 300))))));
 }
@@ -4539,7 +4566,7 @@ async function writeSectionCore(sec, signal, update) {
   }
   if (res.truncated) flags.push("Die Antwort des Modells wurde abgeschnitten. Schreibe den Abschnitt neu oder senke das Wortziel.");
   pushHistory(sec.id, "vor Neuschreiben");
-  setSectionText(sec.id, text, "KI-Entwurf" + (condensed ? ", auf Wortbudget verdichtet" : "") + (res.truncated ? " (gekürzt)" : ""), flags);
+  setSectionText(sec.id, text, "KI-Entwurf" + (condensed ? ", auf Wortbudget verdichtet" : "") + (res.truncated ? " (gekürzt)" : ""), flags, true);
   delete S.sections[sec.id].transition;
   S.streaming = null;
   logEvent("Abschnitt geschrieben: " + sec.heading + " (" + words(text) + " von " + sec.target_words + " Wörtern" + (condensed ? ", verdichtet" : "") + ")");
@@ -4559,6 +4586,7 @@ async function writeAllCore({ signal, update }) {
       await writeSectionCore(todo[i], signal, (d) => update("Abschnitt " + (i + 1) + " von " + todo.length + " · " + d, (i + 0.5) / todo.length));
       render();
     }
+    if (todo.length) await framingAfterWrite(signal, update);
 }
 function doCondense(sec) {
   run("Abschnitt verdichten", async ({ signal, update }) => { await condenseSectionCore(sec, signal, update); });
@@ -4572,7 +4600,7 @@ async function condenseSectionCore(sec, signal, update) {
   S.streaming = null;
   if (c.text === before) { s.flags = ["Die Verdichtung auf " + limit + " Wörter gelang nicht ohne Verlust von Aussagen oder Zitationen. Kürze selbst oder erhöhe das Wortziel."]; saveSectionSoon(sec.id, 50); return false; }
   pushHistory(sec.id, "vor Verdichtung");
-  setSectionText(sec.id, c.text, "verdichtet von " + wB + " auf " + words(c.text) + " Wörter", c.ok ? [] : ["Noch über der Obergrenze von " + limit + " Wörtern."]);
+  setSectionText(sec.id, c.text, "verdichtet von " + wB + " auf " + words(c.text) + " Wörter", c.ok ? [] : ["Noch über der Obergrenze von " + limit + " Wörtern."], true);
   if (S.review) { S.review.claimsStale = true; saveReviewSoon(); }
   logEvent("Abschnitt verdichtet: " + sec.heading + " (" + wB + " → " + words(c.text) + " Wörter, alle Zitationen erhalten)");
   return true;
@@ -4679,7 +4707,7 @@ async function reviseCore(sec, instruction, signal, update, note, opts = {}) {
     if (cites && cites.some((c) => c.verdict === "unsupported" || c.verdict === "contradicted")) flags.push(cites.filter((c) => c.verdict === "unsupported" || c.verdict === "contradicted").length + " geänderte Aussagen sind durch die zitierte Quelle nicht gedeckt.");
     rep.histId = pushHistory(sec.id, mode === "review" ? "vor Revision nach Prüfung" : "vor Überarbeitung");
     rep.changes = (checks.changedSentences || []).slice(0, 3);
-    setSectionText(sec.id, text, note + " · " + wBefore + " → " + checks.words + " Wörter · " + checks.parasUnchanged + " von " + checks.paras + " Absätzen unverändert", flags);
+    setSectionText(sec.id, text, note + " · " + wBefore + " → " + checks.words + " Wörter · " + checks.parasUnchanged + " von " + checks.paras + " Absätzen unverändert", flags, true);
     markTransitions(sec, before, text);
     const clean = !budgetNote && checks.withinBudget && !checks.lostKeys.length && !checks.unknownKeys.length && !checks.foreignKeys.length && !(verify && (verify.contentLost.length || verify.citationProblems.length || verify.redundancy.length || verify.language.length)) && !(cites && cites.some((c) => c.verdict === "unsupported" || c.verdict === "contradicted"));
     rep.status = !items ? "committed" : (clean && verify && verify.points.every((x) => x.status === "resolved")) ? "verified" : "flagged";
@@ -4718,6 +4746,161 @@ async function abstractCore({ signal, update }) {
     }
     p.ms.abstract = abs; p.ms.keywords = arr(r.keywords).map(str).join(", "); p.ms.titleSuggestions = arr(r.title_suggestions).map(str).slice(0, 3);
     logEvent("Abstract und Titelvorschläge erstellt"); await saveProjectNow();
+}
+
+/* ================= v2.5: framing check, quality check ================= */
+/* opening and conclusion of the manuscript (only formats whose frame has both) */
+function framingSections(p) {
+  const W = ((p && p.outline) || []).filter(isWritable); const fr = frameOf(p);
+  const op = fr.opening ? W.find((s) => secRole(p, s) === "opening") || null : null;
+  const co = fr.conclusion ? [...W].reverse().find((s) => secRole(p, s) === "conclusion") || null : null;
+  return { op, co, applies: !!(fr.opening && fr.conclusion), ok: !!(fr.opening && fr.conclusion && op && co && op.id !== co.id && secText(op).trim() && secText(co).trim()) };
+}
+/* without a model call: keys cited in the conclusion that no other section cites */
+function conclusionOnlyKeys(p) {
+  const { co } = framingSections(p); if (!co || !secText(co).trim()) return [];
+  const other = new Set(); for (const x of p.outline || []) if (x.id !== co.id && isWritable(x)) keysInText(secText(x)).forEach((k) => other.add(k));
+  return [...keysInText(secText(co))].filter((k) => !other.has(k)).sort((a, b) => keyNum(a) - keyNum(b));
+}
+/* signature of outline and text; the abstract hint compares it with the signature of the last framing check */
+function framingSig(p) { return hashStr(((p && p.outline) || []).filter(isWritable).map((s) => s.heading + "\u0001" + (s.role || "") + "\u0001" + secText(s)).join("\u0002")); }
+function framingStale(p) { const fs = framingSections(p); return fs.ok && !(p.framing && p.framing.sig === framingSig(p)); }
+/* the instructions of a check stay valid while opening and conclusion are unchanged */
+const frameTextSig = (fs) => hashStr((fs.op ? secText(fs.op) : "") + "\u0002" + (fs.co ? secText(fs.co) : ""));
+function framingCurrent(p) { const f = p && p.framing; return f && f.fsig && f.fsig === frameTextSig(framingSections(p)) ? f : null; }
+function promptFraming(p) {
+  const { op, co } = framingSections(p);
+  return [ctxBlock(p),
+    "TASK: Check the frame of the manuscript. Does the opening section end with an explicit aim, question or thesis, and does the concluding section answer exactly that question with the same key terms, without new findings and without new sources? You see the outline, the opening and the conclusion; do not judge the body sections.",
+    "RUBRIC (0 = missing, 1 = partly met, 2 = met):\n" + framingRubricText(),
+    "OUTLINE OF THE MANUSCRIPT (heading, role and length of each section):\n" + reviewOutlineLines(p),
+    "OPENING SECTION \"" + op.heading + "\":\n<<<\n" + secText(op) + "\n>>>",
+    "CONCLUDING SECTION \"" + co.heading + "\":\n<<<\n" + secText(co) + "\n>>>",
+    "FIELDS: \"aim_statement_present\": true if the last paragraph of the opening states the aim, question or thesis explicitly. \"question\": that aim, question or thesis, quoted verbatim from the opening (\"\" if there is none). \"answer_in_conclusion\": the sentence or sentences of the conclusion that answer it, quoted verbatim (\"\" if none does). \"match\": \"yes\" if the conclusion answers the question with its key terms, \"partial\" if it answers only part of it or with shifted terms, \"no\" if it does not answer it. \"new_claims_in_conclusion\": findings or claims in the conclusion that neither the opening nor the outline prepares, quoted verbatim. \"promise_not_kept\": what the opening announces and the conclusion does not deliver. \"instructions_de\": at most four concrete revision instructions in German, each for the opening or the conclusion, named with its exact heading; none if the frame holds. Each instruction states what to change and must not lengthen the section. \"scores\": one integer (0, 1 or 2) per rubric criterion, in rubric order.",
+    'Reply with only JSON: {"aim_statement_present": boolean, "question": string, "answer_in_conclusion": string, "match": "yes"|"partial"|"no", "new_claims_in_conclusion": [string], "promise_not_kept": [string], "instructions_de": [{"section": string, "instruction": string}], "scores": [integer]}',
+  ].filter(Boolean).join("\n\n");
+}
+const FRAMING_MATCH = { yes: ["Das Fazit beantwortet die Frage der Einleitung", "ok"], partial: ["Das Fazit beantwortet die Frage der Einleitung nur teilweise", "warn"], no: ["Das Fazit beantwortet die Frage der Einleitung nicht", "bad"] };
+async function framingCore({ signal, update }) {
+  const p = S.project; const fs = framingSections(p);
+  if (!fs.applies) throw new Error("Dieses Format hat keine eigene Einleitung mit Fazit; die Klammerprüfung entfällt.");
+  if (!fs.ok) throw new Error("Für die Klammerprüfung müssen Einleitung und Fazit geschrieben sein.");
+  update(AIN() + " prüft, ob das Fazit die Frage der Einleitung beantwortet …");
+  const sig = framingSig(p); const only = conclusionOnlyKeys(p);
+  const r = await ai(promptFraming(p), { task: "framing", json: true, signal });
+  const sc = arr(r.scores).map((x) => Math.max(0, Math.min(2, Math.round(Number(x) || 0)))).slice(0, FRAMING_RUBRIC.length);
+  const match = FRAMING_MATCH[r.match] ? r.match : "partial";
+  const instructions = arr(r.instructions_de).map((x) => ({ section: str(x && x.section), instruction: str(x && x.instruction) })).filter((x) => x.instruction).slice(0, 4);
+  p.framing = { at: nowISO(), sig, fsig: frameTextSig(fs), promptVersion: PROMPT_VERSION, opening: fs.op.id, conclusion: fs.co.id, aim: r.aim_statement_present !== false, question: str(r.question), answer: str(r.answer_in_conclusion), match,
+    newClaims: arr(r.new_claims_in_conclusion).map(str).filter(Boolean), promise: arr(r.promise_not_kept).map(str).filter(Boolean), instructions, onlyConclusionKeys: only,
+    scores: sc.length === FRAMING_RUBRIC.length ? sc : [], score: sc.length === FRAMING_RUBRIC.length ? sc.reduce((a, b) => a + b, 0) : null };
+  logEvent("Klammerprüfung: " + FRAMING_MATCH[match][0] + (only.length ? "; nur im Fazit zitiert: " + only.join(", ") : "") + (p.framing.score != null ? " (Rubrik " + p.framing.score + " von " + FRAMING_MAX + " Punkten)" : ""));
+  await saveProjectNow();
+  return p.framing;
+}
+function doFraming() { run("Rahmung prüfen", async (ctx) => { await framingCore(ctx); render(); }, { kind: "framing" }); }
+/* after "Manuskript schreiben": runs when opening and conclusion are written; a failure does not undo the written sections */
+async function framingAfterWrite(signal, update) {
+  if (!framingSections(S.project).ok) return;
+  try { await framingCore({ signal, update }); }
+  catch (e) { if ((e && e.code === "cancelled") || (signal && signal.aborted)) throw e; logEvent("Klammerprüfung nicht möglich: " + errText(e)); }
+}
+/* instructions of the last check plus, without a model call, the keys cited only in the conclusion */
+function framingTodo(p) {
+  const fs = framingSections(p); if (!fs.ok) return [];
+  const f = framingCurrent(p); const out = [];
+  const pick = (name) => [fs.op, fs.co].find((s) => normHead(s.heading) === normHead(name)) || (/fazit|conclusion|schluss/i.test(name) ? fs.co : /einleitung|introduction|opening/i.test(name) ? fs.op : null);
+  for (const x of (f && f.instructions) || []) { const sec = pick(x.section); if (sec) out.push({ sec, text: x.instruction }); }
+  const only = conclusionOnlyKeys(p);
+  if (only.length) out.push({ sec: fs.co, text: "Das Fazit zitiert " + only.map((k) => "[@" + k + "]").join(", ") + ", die kein anderer Abschnitt zitiert. Streiche diese Zitationen mit den nur auf sie gestützten Aussagen oder ersetze sie durch Quellen, die der Hauptteil bereits zitiert. Das Fazit führt keine neuen Befunde und keine neuen Quellen ein.", keys: only });
+  return out;
+}
+function doFramingRevise() {
+  run("Rahmung überarbeiten", async ({ signal, update }) => {
+    const p = S.project; const todo = framingTodo(p);
+    if (!todo.length) { toast("Die Klammerprüfung enthält keine Anweisungen."); return; }
+    const by = new Map(); for (const x of todo) { if (!by.has(x.sec.id)) by.set(x.sec.id, { sec: x.sec, list: [] }); by.get(x.sec.id).list.push(x.text); }
+    const n = by.size + 1; let i = 0;
+    for (const { sec, list } of by.values()) {
+      update("Rahmung · „" + sec.heading + "“ wird überarbeitet …", i / n);
+      await reviseCore(sec, "Revise the " + (secRole(p, sec) === "opening" ? "opening section" : "concluding section") + " according to these instructions of the framing check (the opening ends with the aim, question or thesis; the conclusion answers exactly that question with the same key terms and introduces no new finding and no new source):\n" + list.map((t, j) => (j + 1) + ". " + t).join("\n"), signal, (d) => update("Rahmung · " + d, (i + 0.5) / n), "Rahmung überarbeitet");
+      i++;
+    }
+    update("Die Rahmung wird erneut geprüft …", (n - 1) / n);
+    await framingCore({ signal, update });
+    render();
+  }, { kind: "framing" });
+}
+function framingPanel(p, locked) {
+  const fs = framingSections(p); if (!fs.applies || !fs.op || !fs.co) return null;
+  const f = p.framing; const cur = !!(f && f.sig === framingSig(p)); const only = conclusionOnlyKeys(p); const todo = framingTodo(p);
+  const list = (title, xs) => xs.length ? h("div", { class: "small" }, h("b", null, title), h("ul", { style: "margin:4px 0 0 18px" }, xs.map((x) => h("li", null, x)))) : null;
+  return panel("Rahmung: Einleitung und Fazit", h("div", { class: "btn-row" },
+      btn(f ? "Rahmung erneut prüfen" : "Rahmung prüfen", doFraming, { size: "sm", icon: "check", run: true, id: "fr-check", disabled: locked || !fs.ok }),
+      todo.length ? btn("Rahmung überarbeiten", doFramingRevise, { size: "sm", kind: "primary", icon: "spark", run: true, id: "fr-revise", disabled: locked, title: "Setzt die Anweisungen der Klammerprüfung im betroffenen Abschnitt um und prüft danach erneut" }) : null),
+    h("div", { class: "stack-s", id: "fr-note" },
+      !fs.ok ? h("p", { class: "small muted" }, "Die Klammerprüfung läuft nach „Manuskript schreiben“ oder auf Knopfdruck, sobald „" + fs.op.heading + "“ und „" + fs.co.heading + "“ geschrieben sind. Sie prüft, ob das Fazit die Frage der Einleitung beantwortet.") : null,
+      f ? h("div", { class: "row small" }, chip(FRAMING_MATCH[f.match][0], FRAMING_MATCH[f.match][1], { dot: true }), f.score != null ? chip("Rubrik " + f.score + " von " + FRAMING_MAX + " Punkten", "", { title: "Zehn Kriterien für Einleitung und Fazit, je 0 bis 2 Punkte" }) : null, cur ? null : chip("Manuskript seitdem geändert", "warn"), h("span", { class: "muted" }, "geprüft " + fmtDate(f.at))) : fs.ok ? h("p", { class: "small muted" }, "Noch nicht geprüft.") : null,
+      f && !f.aim ? h("div", { class: "note warn small" }, "Der letzte Absatz der Einleitung nennt kein ausdrückliches Ziel, keine Frage und keine These.") : null,
+      f && f.question ? h("p", { class: "small" }, h("b", null, "Frage der Einleitung: "), f.question) : null,
+      f && f.answer ? h("p", { class: "small" }, h("b", null, "Antwort im Fazit: "), f.answer) : null,
+      f ? list("Neue Aussagen im Fazit", f.newClaims) : null,
+      f ? list("Angekündigt, aber nicht eingelöst", f.promise) : null,
+      only.length ? h("div", { class: "note warn small", id: "fr-keys" }, "Nur im Fazit zitiert: " + only.join(", ") + ". Kein anderer Abschnitt zitiert diese Quellen; das Fazit führt keine neuen Quellen ein.") : null,
+      framingCurrent(p) ? list("Anweisungen", f.instructions.map((x) => (x.section ? "„" + x.section + "“: " : "") + x.instruction)) : null,
+      f && f.scores && f.scores.length ? h("details", { class: "adv" }, h("summary", null, "Rubrik im Einzelnen"), h("div", { class: "stack-s small", style: "margin-top:8px" }, FRAMING_RUBRIC.map((c, i) => h("div", { class: "between" }, h("span", null, c.n + ". " + c.de), chip(f.scores[i] + " / 2", f.scores[i] === 2 ? "ok" : f.scores[i] === 1 ? "warn" : "bad"))))) : null));
+}
+/* the abstract carries the aim of the opening and the core message of the conclusion */
+function frameForAbstract(p) {
+  const fs = framingSections(p); if (!fs.applies) return "";
+  const f = framingCurrent(p);
+  const same = "The abstract states the same aim with the same key terms and ends with the same core message; it introduces no other aim and no other conclusion.";
+  if (f && (f.question || f.answer)) return "FRAME OF THE MANUSCRIPT (from the framing check): The opening states the aim or question as: \"" + f.question + "\". The conclusion answers it with: \"" + f.answer + "\". " + same;
+  const op = fs.op ? parasOf(secText(fs.op)) : []; const co = fs.co ? parasOf(secText(fs.co)) : [];
+  if (!op.length && !co.length) return "";
+  return "FRAME OF THE MANUSCRIPT: " + (op.length ? "Last paragraph of the opening (states the aim or question): \"" + trunc(op[op.length - 1], 1200) + "\". " : "") + (co.length ? "First paragraph of the conclusion (answers it): \"" + trunc(co[0], 1200) + "\". " : "") + same;
+}
+/* quality check with real output: one call scores the current manuscript against the rubric; results are kept per prompt version */
+function promptQuality(p) {
+  return [ctxBlock(p),
+    "TASK: Score the frame of the manuscript against the rubric below. Judge the opening and the concluding section, which the map shows in full; use the rest of the map only to judge whether the opening anticipates findings of the body and whether the conclusion condenses them. Score each criterion 0 (missing), 1 (partly met) or 2 (met). Be strict: 2 only if the criterion is fully met.",
+    "RUBRIC:\n" + framingRubricText(),
+    "MANUSCRIPT MAP:\n<<<\n" + reviewMap(p) + "\n>>>",
+    'Reply with only JSON: {"scores": [{"n": integer, "score": 0|1|2, "note_de": string (German, at most 25 words)}], "summary_de": string (German, at most 60 words)}',
+  ].join("\n\n");
+}
+async function qualityCore({ signal, update }) {
+  const p = S.project; if (!p) throw new Error("Öffne zuerst ein Projekt; bewertet wird dessen Manuskript.");
+  if (!framingSections(p).ok) throw new Error("Die Qualitätsprüfung braucht ein Manuskript mit geschriebener Einleitung und geschriebenem Fazit.");
+  const m2 = S.settings.modelSecond; const model = m2 && hasKey(modelInfo(m2).provider) ? m2 : "";
+  update((model ? modelInfo(model).name : AIN()) + " bewertet Einleitung und Fazit nach der Rubrik …");
+  const r = await ai(promptQuality(p), Object.assign({ task: "quality", json: true, signal }, model ? { model } : {}));
+  const got = arr(r.scores);
+  const items = FRAMING_RUBRIC.map((c, i) => { const y = got.find((q) => q && Number(q.n) === c.n) || (got[i] && got[i].n == null ? got[i] : {}) || {}; return { n: c.n, score: Math.max(0, Math.min(2, Math.round(Number(y.score) || 0))), note: str(y.note_de) }; });
+  const score = items.reduce((a, x) => a + x.score, 0);
+  const rec = { id: uid(), at: nowISO(), projectId: p.id, project: (p.ms && p.ms.title) || p.title, type: p.type, score, max: FRAMING_MAX, items, summary: str(r.summary_de), promptVersion: PROMPT_VERSION, appVersion: APP_VERSION, model: model || routeModel("quality").model, words: msWordStats().total };
+  S.settings.qualityRuns = [rec, ...(S.settings.qualityRuns || [])].slice(0, 300); saveSettingsSoon(200);
+  logEvent("Qualitätsprüfung der Rahmung: " + score + " von " + FRAMING_MAX + " Punkten (Prompt-Version " + PROMPT_VERSION + ")");
+  toast("Qualitätsprüfung: " + score + " von " + FRAMING_MAX + " Punkten.");
+  return rec;
+}
+function qualityCsv() {
+  const rows = [["Datum", "Projekt", "Projekt-ID", "Artikeltyp", "Punkte", "Höchstwert", ...FRAMING_RUBRIC.map((c) => "Kriterium " + c.n), "Prompt-Version", "App-Version", "Modell", "Wörter"]];
+  for (const r of S.settings.qualityRuns || []) rows.push([r.at, r.project, r.projectId, (TYPES[r.type] || {}).de || r.type, r.score, r.max, ...FRAMING_RUBRIC.map((c) => { const x = (r.items || []).find((y) => y.n === c.n); return x ? x.score : ""; }), r.promptVersion, r.appVersion || "", r.model || "", r.words || ""]);
+  return "﻿" + rows.map((r) => r.map(csvCell).join(";")).join("\r\n");
+}
+function qualityPanel() {
+  const runs = S.settings.qualityRuns || []; const p = S.project; const fs = p ? framingSections(p) : { ok: false };
+  return panel("Erweitert", null, h("details", { class: "adv", open: runs.length > 0, id: "qc" }, h("summary", null, "Qualitätsprüfung: Rahmung von Einleitung und Fazit messen"),
+    h("div", { class: "stack-s", style: "margin-top:12px" },
+      h("p", { class: "small muted", style: "max-width:76ch" }, "Bewertet das aktuelle Manuskript mit der Rubrik für Einleitung und Fazit: zehn Kriterien, je 0 bis 2 Punkte, höchstens " + FRAMING_MAX + ". Ein Aufruf, bevorzugt mit dem Modell für das Zweitgutachten, falls hinterlegt. Gespeichert werden Punktwert, Datum, Projekt und Prompt-Version (derzeit " + PROMPT_VERSION + "). So prüfst du nach jeder Prompt-Änderung an denselben Referenzprojekten, ob sich die Rahmung verbessert."),
+      h("div", { class: "btn-row" },
+        btn("Aktuelles Manuskript bewerten", () => run("Qualitätsprüfung", async (ctx) => { await qualityCore(ctx); render(); }, { kind: "quality" }), { size: "sm", kind: "primary", icon: "check", run: true, id: "qc-run", disabled: !fs.ok }),
+        btn("Als CSV exportieren", () => saveFile("qualitaetspruefung.csv", qualityCsv(), "Qualitätsprüfung"), { size: "sm", icon: "download", id: "qc-csv", disabled: !runs.length })),
+      !p ? h("p", { class: "hint" }, "Öffne zuerst ein Projekt; bewertet wird dessen Manuskript.") : !fs.ok ? h("p", { class: "hint" }, "Im Projekt „" + p.title + "“ sind Einleitung und Fazit noch nicht geschrieben, oder das Format hat keine eigene Einleitung mit Fazit.") : h("p", { class: "small" }, "Bewertet wird: „" + ((p.ms && p.ms.title) || p.title) + "“"),
+      h("details", null, h("summary", { class: "small", style: "cursor:pointer" }, "Kriterien der Rubrik"), h("ol", { class: "small", style: "margin:6px 0 0 18px" }, FRAMING_RUBRIC.map((c) => h("li", null, c.de)))),
+      runs.length ? h("div", { class: "tbl-wrap" }, h("table", { class: "tbl", id: "qc-table" }, h("thead", null, h("tr", null, ["Datum", "Projekt", "Punkte", "Prompt-Version", "Modell"].map((x) => h("th", null, x)))),
+        h("tbody", null, runs.map((r) => h("tr", null, h("td", null, fmtDate(r.at)), h("td", null, r.project), h("td", { class: "mono" }, r.score + " / " + r.max), h("td", { class: "mono" }, r.promptVersion), h("td", null, modelInfo(r.model).name || r.model || "")))))) : null)));
 }
 function doMethodsOutline() { run("Gliederung des Methodenkapitels", methodsOutlineCore); }
 async function methodsOutlineCore({ signal, update }) {
@@ -5224,7 +5407,7 @@ async function loadAiLogs(pid) {
 function showAiCall(l) {
   const pre = (t) => h("pre", { class: "mono tiny", style: "white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;background:var(--sheet-2);padding:10px;border-radius:6px;margin:0" }, t);
   modal("KI-Anfrage · " + (l.task || "Anfrage"), h("div", { class: "stack" },
-    h("dl", { class: "kv" }, h("dt", null, "Zeitpunkt"), h("dd", null, fmtDate(l.at)), h("dt", null, "Modell"), h("dd", null, (l.modelName || l.model) + " (" + vendorOf(l.model) + ")"),
+    h("dl", { class: "kv" }, h("dt", null, "Zeitpunkt"), h("dd", null, fmtDate(l.at)), h("dt", null, "Modell"), h("dd", null, (l.modelName || l.model) + " (" + vendorOf(l.model) + ")"), h("dt", null, "Prompt-Version"), h("dd", null, l.promptVersion || "nicht erfasst (vor Version 2.5)"),
       h("dt", null, "Tokens"), h("dd", null, ((l.usage && l.usage.input) || 0).toLocaleString("de-DE") + " Eingabe · " + ((l.usage && l.usage.output) || 0).toLocaleString("de-DE") + " Ausgabe" + (l.maxTokens ? " · Obergrenze " + l.maxTokens.toLocaleString("de-DE") : "")), h("dt", null, "Kosten"), h("dd", null, fmtUsd(l.cost)), l.stop ? [h("dt", null, "Abschluss"), h("dd", null, l.stop)] : null,
       h("dt", null, "Dauer"), h("dd", null, (Math.round((l.ms || 0) / 100) / 10).toLocaleString("de-DE") + " s"), h("dt", null, "Seite verborgen"), h("dd", null, l.hidden ? "ja (Bildschirmsperre oder App-Wechsel während des Aufrufs)" : "nein"), l.code ? [h("dt", null, "Fehlercode"), h("dd", null, l.code)] : null),
     h("div", null, h("div", { class: "label" }, "Prompt"), pre(trunc(l.prompt, 60000))),
@@ -5837,7 +6020,7 @@ function doExpand(sec) {
     S.streaming = null; const t = splitBudgetNote(cleanGenerated(res.text, sec.heading)).text;
     const lost = [...keysInText(before)].filter((k) => !keysInText(t).has(k));
     if (res.truncated || !t || words(t) <= words(before) || words(t) > secLimit(sec) || lost.length) { toast("Die Ergänzung wurde verworfen" + (lost.length ? ", weil Zitationen entfallen wären (" + lost.join(", ") + ")" : words(t) > secLimit(sec) ? ", weil sie die Obergrenze überschritten hätte" : "") + ". Der Abschnitt bleibt unverändert.", "bad"); return; }
-    pushHistory(sec.id, "vor Ergänzung"); setSectionText(sec.id, t, "ergänzt von " + words(before) + " auf " + words(t) + " Wörter");
+    pushHistory(sec.id, "vor Ergänzung"); setSectionText(sec.id, t, "ergänzt von " + words(before) + " auf " + words(t) + " Wörter", undefined, true);
     if (S.review) { S.review.claimsStale = true; saveReviewSoon(); }
     logEvent("Abschnitt ergänzt: " + sec.heading + " (" + words(before) + " → " + words(t) + " Wörter)");
   });
@@ -6138,6 +6321,12 @@ function reviewExtraGlobal(p, role, mode) {
   const roles = (REVIEW_MODES[mode] || REVIEW_MODES.single).roles; const owner = roles.includes("C") ? "C" : roles.includes("X") ? "X" : roles[0];
   const out = [];
   const n = allCitedKeys().size; const t = refTargetOf(p);
+  if (role === "C" || role === "X") {
+    const fr = frameOf(p);
+    out.push(FRAMING_FOCUS + (fr.opening && fr.conclusion ? "\nRUBRIC FOR OPENING AND CONCLUSION (use it to judge; report failures as issues, not as scores):\n" + framingRubricText()
+      : fr.conclusion ? "\nThis format has a conclusion but no opening of its own. RUBRIC FOR THE CONCLUSION (use it to judge; report failures as issues, not as scores):\n" + framingRubricText("conclusion")
+      : "\nThis format has no opening and no conclusion of its own; assess only the sequence of headings, the proportions and the transitions."));
+  }
   if (role === owner && t.n && n > t.n) out.push("REFERENCE LIMIT CHECK: The manuscript cites " + n + " distinct sources; " + (t.src === "guidelines" ? "the author guidelines allow at most " + t.n + " references" : "the guide value for this article type is " + t.n + " references") + ". Report this as one issue for the section \"allgemein\" (severity " + (t.src === "guidelines" ? "\"major\"" : "\"minor\"") + ") and name where citations that support the same statement can be consolidated or secondary citations dropped.");
   return out.join("\n\n");
 }
@@ -7112,6 +7301,7 @@ function viewSettings() {
       Object.keys(R).length ? h("div", { class: "stack-s" }, Object.entries(R).map(([n, x]) => h("div", { class: "rec", style: "padding:8px 10px" }, h("div", { class: "between", style: "flex-wrap:nowrap;align-items:flex-start" }, h("div", { style: "min-width:0" }, h("b", { class: "small" }, n), h("div", { class: "small muted" }, x.msg)), chip(x.ok ? "erreichbar" : "Problem", x.ok ? "ok" : "bad", { dot: true })))))
         : h("p", { class: "small muted" }, "Prüft, ob dieser Browser PubMed, Europe PMC, OpenAlex, Crossref und die Sprachmodelle deiner Anbieter erreicht. Jeder Modelltest kostet weniger als einen Cent.")),
     selfTestPanel(),
+    qualityPanel(),
     panel("Darstellung", null, h("div", { class: "grid2" }, field("Farbschema", sel(st.theme || "light", [{ v: "light", l: "Hell (Standard)" }, { v: "dark", l: "Dunkel" }, { v: "system", l: "Wie das Betriebssystem" }], (v) => { st.theme = v; applyTheme(); save(); }, { id: "set-theme" })))),
     panel("Daten", btn("Projekt importieren (.json)", () => fileIn.click(), { size: "sm", icon: "up" }), fileIn,
       h("p", { class: "small muted" }, Store.persistent() ? "Deine Projekte liegen im Speicher dieses Browsers auf deinem Computer. Sichere wichtige Projekte zusätzlich über „Projekt-Backup“ im Export; das Backup enthält auch Volltexte und das KI-Protokoll und lässt sich hier wieder importieren, auch auf einem anderen Computer." : "Dieser Browser erlaubt hier keinen dauerhaften Speicher (" + (C.idbError || "IndexedDB") + "). Öffne die Datei in Google Chrome oder sichere deine Arbeit über „Projekt-Backup“.")));
@@ -7284,6 +7474,8 @@ function migrateProject(p) {
   /* v2.5: projects of earlier versions keep all included sources as core sources until the limit is activated */
   if (p.coreActive == null) p.coreActive = false;
   if (p.coreSwap === undefined) p.coreSwap = null;
+  /* v2.5: result of the framing check (none in earlier projects) */
+  if (p.framing === undefined) p.framing = null;
   /* v2.5: earlier outlines receive roles from position, sub-sections and heading; headings stay as they are */
   for (const s of p.outline || []) if (isWritable(s) && !SEC_ROLES[s.role]) s.role = defaultRole(p, s);
   if ((p.schemaVersion || 0) < 3) {

@@ -439,6 +439,124 @@ const respond = makeResponder(state);
     const k = JSON.parse(keep); Object.assign(S.settings, { stageModels: k.sm, modelPreset: k.mp, modelWrite: k.mw, modelFast: k.mf, modelQuick: k.mq }); render(); return { rows, presets, q, b, own, task }; });
   ok("J Einstellungen", "Modell je Arbeitsschritt (11 Schritte) mit Voreinstellungen; Voreinstellung, eigene Wahl je Schritt und Einzelaufgabe wirken in dieser Rangfolge auf das Routing", stg.rows === 11 && stg.presets && stg.q.write === "claude-fable-5-2" && stg.q.review === "claude-fable-5-2" && stg.q.rev === "claude-fable-5-2" && stg.q.screen === "claude-sonnet-5-5" && stg.q.titles === "claude-sonnet-5-5" && stg.b.write === "claude-opus-5-5" && stg.b.search === "claude-sonnet-5-5" && stg.b.extract === "claude-sonnet-5-5" && stg.own === "claude-opus-5-5" && stg.task === "claude-haiku-5-5", JSON.stringify(stg));
   const errs = log.filter((l) => /PAGEERROR/.test(l));
+  /* ===================== v2.5 Part 2: core and supplementary sources ===================== */
+  const coreSeed = (n, o) => page.evaluate(async ({ n, o }) => {
+    S.view = "home"; S.project = null; S.np = Object.assign(defaultNp(), o); await createProject();
+    const designs = ["cohort study", "randomized controlled trial", "qualitative interview study", "cross-sectional survey", "case report"];
+    S.records = Array.from({ length: n }, (_, i) => ({ key: "R" + (i + 1), title: "Kernquellentest Studie " + (i + 1) + " zu kognitivem Abbau", year: String(1995 + (i % 30)), journal: "Journal of Intellectual Disability Research", authors: [{ last: "Autorin" + (i + 1), fore: "Anna", initials: "A" }],
+      abstract: "Study " + (i + 1) + " examined adults with intellectual disability in setting " + (i % 6) + ". The main finding of study " + (i + 1) + " was a moderate association with cognitive decline. " + "Further methodological details are reported in the full paper. ".repeat(25), sources: ["PubMed"], verified: "pubmed", prepAt: new Date().toISOString(),
+      screen: { decision: "include", ai: "include", by: "ai", relevance: 1 + (i % 5), design: designs[i % 5], reason_de: "passt" } }));
+    S.project.nextKey = n + 1;
+    for (const r of S.records) await saveRecord(r);
+    return S.project.id;
+  }, { n, o });
+  const pidK = await coreSeed(120, { type: "narrative", question: "Wie verändert sich die Kognition im Alter bei Menschen mit intellektueller Beeinträchtigung?", words: 6000, lang: "de" });
+  const k1 = await page.evaluate(() => { syncCore(); const inc = included(); return { inc: inc.length, core: inc.filter(isCore).length, supp: inc.filter((r) => !isCore(r)).length, max: maxCoreOf(S.project), sel: !!(S.project.coreSel && S.project.coreSel.at), active: S.project.coreActive }; });
+  const kq0 = state.requests.length; const kc0 = state.calls.length;
+  await page.evaluate(() => doExtract(false)); await idle();
+  const k2 = await page.evaluate(() => { const inc = included(); return { fullCore: inc.filter((r) => isCore(r) && r.extraction && !r.extraction.short).length, shortSupp: inc.filter((r) => !isCore(r) && r.extraction && r.extraction.short).length,
+    suppNoQuotes: inc.filter((r) => !isCore(r)).every((r) => !(r.evidence || []).length), ledger: (buildLedger(), (S.project.ledger.findings || []).every((f) => isCore(recByKey(f.key)))), appr: included().filter(fullExtracted).length, gap: stageGaps("extraktion") }; });
+  const shortReqs = state.requests.slice(kq0).filter((r) => r.kind === "extract_short"); const fullReqs = state.requests.slice(kq0).filter((r) => r.kind === "extract");
+  const shortCalls = state.calls.slice(kc0).filter((c) => c.kind === "extract_short");
+  const shortKeys = shortCalls.flatMap((c) => [...c.prompt.matchAll(/=== \[(R\d+)\]/g)].map((m) => m[1]));
+  const k3 = await page.evaluate(() => {
+    const p = S.project; const inc = included().filter((r) => r.extraction); const pr = synthesisPrompt(p, inc, {});
+    const supp = inc.filter((r) => !isCore(r)); const core = inc.filter(isCore);
+    const sIdx = pr.indexOf("SUPPLEMENTARY SOURCES ("); const block = sIdx >= 0 ? pr.slice(sIdx, pr.indexOf("\n\n", sIdx + 30) > 0 ? pr.indexOf("\n\n", sIdx + 30) : undefined) : "";
+    const oneLine = supp.every((r) => pr.split("[" + r.key + "]").length === 2 && block.includes("[" + r.key + "]") && !new RegExp("\\[" + r.key + "\\][^\\n]*\\n {2}").test(pr));
+    const coreFull = core.every((r) => new RegExp("\\[" + r.key + "\\][^\\n]*\\n {2}Design: ").test(pr));
+    return { len: pr.length, oneLine, coreFull, suppN: supp.length };
+  });
+  ok("K Kernquellen", "Narratives Review mit 120 eingeschlossenen Studien: 50 Kern, 70 Ergänzung; Auswahl mit Zeitstempel gespeichert", k1.inc === 120 && k1.core === 50 && k1.supp === 70 && k1.max === 50 && k1.sel && k1.active === true, JSON.stringify(k1));
+  ok("K Kernquellen", "Kernquellen vollständig extrahiert (Belegstellen, Bewertung, Evidenzregister), Ergänzungsquellen nur als Kurzextraktion in Zehnerpaketen mit 1500 sichtbaren Ausgabetokens", k2.fullCore === 50 && k2.shortSupp === 70 && k2.suppNoQuotes && k2.ledger && k2.appr === 50 && !k2.gap && shortReqs.length === 7 && shortReqs.every((r) => r.max_tokens === 1500 + 2500) && fullReqs.length === 17 && new Set(shortKeys).size === 70 && shortKeys.every((k) => Number(k.slice(1)) > 0),
+    JSON.stringify({ k2, short: shortReqs.length, caps: [...new Set(shortReqs.map((r) => r.max_tokens))], full: fullReqs.length, keys: new Set(shortKeys).size }));
+  ok("K Kernquellen", "Synthese-Prompt bleibt unter 250 000 Zeichen; Ergänzungsquellen erscheinen nur als Einzeiler, Kernquellen mit Extraktion", k3.len < 250000 && k3.oneLine && k3.coreFull && k3.suppN === 70, JSON.stringify(k3));
+  /* 2.5 size guard: inflate the core evidence until the prompt exceeds the limit */
+  const k4 = await page.evaluate(() => {
+    const inc = included().filter((r) => r.extraction); const keep = new Map();
+    for (const r of inc.filter(isCore)) { keep.set(r.key, { ev: r.evidence, mf: r.extraction.main_findings }); r.extraction.main_findings = "Long finding text. ".repeat(130); r.evidence = [0, 1, 2].map((j) => ({ claim: "c", quote: ("Verbatim passage " + j + " of " + r.key + " with many words. ").repeat(40), vstatus: "exact", location: "S. 3" })); }
+    const lg0 = S.log.entries.length; const pr = synthesisPrompt(S.project, inc, {}); const full0 = promptSynthesis(S.project, inc, { level: PROMPT_LEVELS[0] }).length;
+    const log = S.log.entries.slice(lg0).map((e) => e.text).find((t) => /gekürzt/.test(t)) || "";
+    for (const r of inc.filter(isCore)) { const k = keep.get(r.key); r.evidence = k.ev; r.extraction.main_findings = k.mf; }
+    return { full0, len: pr.length, log };
+  });
+  ok("K Kernquellen", "Zu großer Prompt: Abstracts werden gekürzt (700, 400, 0), danach wörtliche Belege; die Kürzung steht im Protokoll", k4.full0 > 250000 && k4.len <= 250000 && /Abstracts auf 0 Zeichen/.test(k4.log) && /wörtliche Belege auf/.test(k4.log), JSON.stringify({ full0: k4.full0, len: k4.len, log: k4.log }));
+  /* pin a low-ranked source */
+  const k5 = await page.evaluate(() => {
+    const p = S.project; const rk = rankCore(included(), "extract"); const low = rk[rk.length - 1].r; const wasCore = isCore(low);
+    setCore(low, true, true); const afterPin = { core: isCore(low), n: included().filter(isCore).length };
+    reselectCore(); const afterReselect = isCore(low);
+    p.maxCore = 30; reselectCore(); const afterMax = { core: isCore(low), n: included().filter(isCore).length };
+    const sw = coreProposal(); p.maxCore = null; reselectCore();
+    return { key: low.key, wasCore, afterPin, afterReselect, afterMax, notRemoved: !sw || !sw.remove.includes(low.key), n: included().filter(isCore).length, pin: low.corePin === true };
+  });
+  ok("K Kernquellen", "Eine angeheftete Quelle bleibt Kern, auch bei niedrigstem Rangwert, nach neuer Auswahl und bei kleinerem Maximum", !k5.wasCore && k5.afterPin.core && k5.afterPin.n === 50 && k5.afterReselect && k5.afterMax.core && k5.afterMax.n === 30 && k5.notRemoved && k5.n === 50 && k5.pin, JSON.stringify(k5));
+  /* display in screening and extraction, toggle per source, swap after confirmation */
+  const k6 = await page.evaluate(async () => {
+    const p = S.project; Object.assign(p.stages, { konzept: "approved", suche: "approved", screening: "approved" }); S.stage = "screening"; render(); const t1 = (document.querySelector("#core-count") || {}).textContent || "";
+    const c = included().find((r) => isCore(r) && !r.corePin); const box = document.querySelector("#core-" + c.key); box.checked = false; box.dispatchEvent(new Event("change"));
+    const t2 = (document.querySelector("#core-count") || {}).textContent || ""; const kept = c.core === false && c.coreBy === "user";
+    S.stage = "extraktion"; render(); const inEx = !!document.querySelector("#core-count") && !!document.querySelector("#pin-" + c.key);
+    document.querySelector("#core-" + c.key).checked = true; document.querySelector("#core-" + c.key).dispatchEvent(new Event("change"));
+    const t3 = (document.querySelector("#core-count") || {}).textContent || "";
+    const r1 = included().find((r) => !isCore(r) && !coreFixed(r)); const r2 = included().find((r) => isCore(r) && !coreFixed(r));
+    p.coreSwap = { at: nowISO(), add: [r1.key], remove: [r2.key], sig: "t" }; render(); const shown = !!document.querySelector("#core-swap");
+    const before = { r1: isCore(r1), r2: isCore(r2) };
+    document.querySelector("#core-swap-apply").click(); await new Promise((r) => setTimeout(r, 50));
+    return { t1, t2, t3, kept, inEx, shown, before, after: { r1: isCore(r1), r2: isCore(r2) }, n: included().filter(isCore).length, needs: needsExtraction(r1) === !!(r1.extraction && r1.extraction.short), selBy: p.coreSel.by };
+  });
+  ok("K Kernquellen", "Anzeige „Kernquellen n von höchstens 50“ mit Schalter je Quelle in Screening und Extraktion; Tausch nach der Extraktion erst nach Bestätigung", /Kernquellen 50 von höchstens 50/.test(k6.t1) && /Kernquellen 49 von höchstens 50/.test(k6.t2) && /Kernquellen 50 von höchstens 50/.test(k6.t3) && k6.kept && k6.inEx && k6.shown && !k6.before.r1 && k6.before.r2 && k6.after.r1 && !k6.after.r2 && k6.n === 50 && k6.needs && k6.selBy === "swap", JSON.stringify(k6));
+  await page.evaluate(() => { S.stage = "extraktion"; render(); }); await page.locator("#core-count").locator("xpath=ancestor::section[1]").screenshot({ path: path.join(OUT, "shots", "25-kernquellen.png") });
+  /* 2.4 scoping review with 150 studies */
+  const pidSc = await coreSeed(150, { type: "scoping", question: "Wie wird kognitiver Abbau bei Menschen mit intellektueller Beeinträchtigung erfasst?", words: 6000, lang: "de" });
+  const k7 = await page.evaluate(() => {
+    const lv = ["cohort", "rct", "qual", "cross", "case"];
+    for (const [i, r] of included().entries()) { r.extraction = { design: r.screen.design, evidence_level: lv[i % 5], rigour: 1 + (i % 5), sample: "N = " + (20 + i) + " adults", setting: ["community", "residential care", "clinic"][i % 3], population_detail: ["adults with Down syndrome", "adults with intellectual disability"][i % 2], intervention_or_concept: ["cognitive screening", "informant rating", "neuropsychological testing"][i % 3], main_findings: "Finding " + (i + 1) + ".", at: nowISO() }; r.evidence = [{ claim: "c", quote: "The main finding of study " + (i + 1) + " was a moderate association with cognitive decline", vstatus: "exact", location: "Abstract" }]; }
+    const changed = syncCore(); S.stage = "extraktion"; render();
+    const agg = (document.querySelector("#core-agg") || {}).textContent || "";
+    const pr = synthesisPrompt(S.project, included(), {});
+    const exM = pr.match(/EXAMPLE STUDIES \((\d+) typical studies of the (\d+) included/); const exStart = pr.indexOf("EXAMPLE STUDIES ("); const exEnd = pr.indexOf("CITING GROUPS:");
+    const exKeys = new Set([...pr.slice(exStart, exEnd).matchAll(/^\[(R\d+)\] /gm)].map((m) => m[1]));
+    return { inc: included().length, allCore: included().every(isCore), changed, agg: /höchstens 40 typische Beispielstudien/.test(agg) && /unbegrenzt/.test(agg), freq: /FREQUENCIES ACROSS ALL 150 INCLUDED STUDIES/.test(pr), groups: /CITING GROUPS:/.test(pr), ex: exM ? Number(exM[1]) : -1, of: exM ? Number(exM[2]) : -1, exKeys: exKeys.size, len: pr.length, noSupp: !/SUPPLEMENTARY SOURCES/.test(pr) };
+  });
+  ok("K Kernquellen", "Scoping Review mit 150 Studien: kein Ausschluss; die Synthese erhält Häufigkeiten je Kategorie und höchstens 40 Beispielstudien, Hinweis in einem Satz", k7.inc === 150 && k7.allCore && !k7.changed && k7.agg && k7.freq && k7.groups && k7.ex > 0 && k7.ex <= 40 && k7.exKeys === k7.ex && k7.of === 150 && k7.len < 250000 && k7.noSupp, JSON.stringify(k7));
+  /* 2.7 project of an earlier version */
+  const k8 = await page.evaluate(async () => {
+    const id = "p_legacy24core";
+    const p = { id, title: "Projekt aus Version 2.4", type: "narrative", question: "Alte Frage?", lang: "de", journal: "", guidelines: "", words: 6000, pages: 4, absWords: 250, createdAt: "2026-11-20T10:00:00.000Z", updatedAt: "2026-11-21T10:00:00.000Z", mode: "academic", schemaVersion: 3, glossary: [],
+      stages: { konzept: "approved", suche: "approved", screening: "approved" }, nextKey: 61, dupesRemoved: 0, searchRuns: [], outline: [], ms: { title: "", abstract: "", keywords: "" }, konzept: { refined_question: "Alte Frage?", framework: "PEO", elements: [], objectives: [], inclusion: ["x"], exclusion: [], notes_de: "" },
+      synthesis: null, keyFindings: [], visuals: [], modelArticles: { items: [], structure: null, summary: "" }, strategy: { blocks: [], date_from: "", date_to: "", rationale_de: "", useOpenalex: true, openalexMax: 200, humans: true, langs: ["english"], maxRecords: 100, autoCalibrate: true, calibration: [] }, checkpoints: "key", budget: 0, usage: { input: 0, output: 0, cost: 0, calls: 0 } };
+    await Store.save(P.project(id), p);
+    for (let i = 1; i <= 60; i++) await Store.save(P.record(id, "R" + i), { key: "R" + i, title: "Alte Studie " + i, year: "2015", authors: [{ last: "Alt" + i, fore: "A", initials: "" }], abstract: "Alter Befund " + i + ".", sources: ["PubMed"], screen: { decision: i <= 58 ? "include" : "exclude", relevance: 3, by: "ai", ai: i <= 58 ? "include" : "exclude" } });
+    await loadProjects(); await openProject(id); S.stage = "screening"; render();
+    const inc = included();
+    return { inc: inc.length, allCoreFlag: inc.every((r) => r.core === true), allCore: inc.every(isCore), active: S.project.coreActive, limited: coreLimited(S.project), excl: S.records.filter((r) => r.screen.decision === "exclude").length, btn: !!document.querySelector("#core-activate"), needs: inc.filter(needsExtraction).length };
+  });
+  ok("K Kernquellen", "Ein altes Projekt öffnet mit allen eingeschlossenen Quellen als Kern; nichts wird nachträglich ausgeschlossen, die Begrenzung lässt sich aktivieren", k8.inc === 58 && k8.allCoreFlag && k8.allCore && k8.active === false && !k8.limited && k8.excl === 2 && k8.btn && k8.needs === 58, JSON.stringify(k8));
+  const k9 = await page.evaluate(() => { activateCore(); const inc = included(); return { core: inc.filter(isCore).length, supp: inc.filter((r) => !isCore(r)).length, inc: inc.length, active: S.project.coreActive }; });
+  ok("K Kernquellen", "Altes Projekt: nach „Begrenzung aktivieren“ 50 Kern und 8 Ergänzung, kein Ausschluss", k9.core === 50 && k9.supp === 8 && k9.inc === 58 && k9.active === true, JSON.stringify(k9));
+  /* 2.6 references: guideline limit, counter, reviewer check */
+  const k10 = await page.evaluate(async (pid) => {
+    await openProject(pid); const p = S.project;
+    const det = { en: refLimitFromGuidelines("Manuscripts should not exceed 4,000 words. Please include no more than 50 references and up to 5 tables."), de: refLimitFromGuidelines("Das Literaturverzeichnis umfasst höchstens 40 Literaturangaben."), list: refLimitFromGuidelines("Reference list: limited to 35."), none: refLimitFromGuidelines("Abstracts of up to 250 words. Up to 6 figures.") };
+    const def = refTargetOf(p);
+    p.guidelines = "Original articles: up to 6,000 words. Please include no more than 50 references.";
+    const g = refTargetOf(p);
+    const keys = included().slice(0, 60).map((r) => r.key);
+    p.outline = [{ id: "s_k1", heading: "Einleitung", level: 2, purpose_de: "x", target_words: 300, keys: [] }];
+    S.sections.s_k1 = { text: "Erster Absatz " + keys.map((k) => "[@" + k + "]").join(" ") + "." };
+    S.stage = "manuskript"; render();
+    const chipT = (document.querySelector("#ref-count") || {}).textContent || ""; const over = !!document.querySelector("#ref-over");
+    const pc = promptReviewGlobal(p, "C", "submission"); const pa = promptReviewGlobal(p, "A", "submission"); const px = promptReviewer(p, "X", "single");
+    p.guidelines = ""; S.sections.s_k1.text = "Kurzer Absatz [@R1]."; render(); const chip2 = (document.querySelector("#ref-count") || {}).textContent || "";
+    return { det, def, g, chipT, over, c: /REFERENCE LIMIT CHECK: The manuscript cites 60 distinct sources; the author guidelines allow at most 50/.test(pc), a: /REFERENCE LIMIT CHECK/.test(pa), x: /REFERENCE LIMIT CHECK/.test(px), chip2 };
+  }, pidK);
+  ok("K Literatur", "Die Grenze „no more than 50 references“ aus den Autorenrichtlinien wird erkannt und hat Vorrang vor dem Richtwert", k10.det.en === 50 && k10.det.de === 40 && k10.det.list === 35 && k10.det.none === 0 && k10.def.n === 80 && k10.def.src === "type" && k10.g.n === 50 && k10.g.src === "guidelines", JSON.stringify({ det: k10.det, def: k10.def, g: k10.g }));
+  ok("K Literatur", "Manuskript: „zitierte Quellen 60 von höchstens 50“ mit Hinweis; der Gesamtdurchgang prüft die Überschreitung (eine Rolle)", /zitierte Quellen 60 von höchstens 50/.test(k10.chipT) && k10.over && k10.c && !k10.a && k10.x && /zitierte Quellen 1 von Richtwert 80/.test(k10.chip2), JSON.stringify({ chip: k10.chipT, over: k10.over, c: k10.c, a: k10.a, x: k10.x, chip2: k10.chip2 }));
+  const k11 = await page.evaluate(() => { openSettings(); const rows = document.querySelectorAll("[id^='cd-max-']").length === Object.keys(CORE_DEFAULTS).filter((t) => TYPES[t]).length; const ok1 = !!document.querySelector("#cd-max-narrative") && !!document.querySelector("#cd-ref-commentary");
+    S.settings.coreDefaults = { narrative: { maxCore: 45 } }; const v = maxCoreOf({ type: "narrative" }); const v2 = maxCoreOf({ type: "narrative", maxCore: 20 }); S.settings.coreDefaults = {}; S.view = "project"; S.stage = "konzept"; render();
+    return { rows, ok1, v, v2, konzept: !!document.querySelector("#k-maxcore") && !!document.querySelector("#k-reftarget") }; });
+  ok("K Kernquellen", "Höchstzahl und Richtwert in Konzept und Einstellungen editierbar; Projektwert vor Einstellung vor Typvorgabe", k11.rows && k11.ok1 && k11.v === 45 && k11.v2 === 20 && k11.konzept, JSON.stringify(k11));
   ok("Regression", "Keine JavaScript-Fehler im gesamten Durchlauf", !errs.length, errs.slice(0, 3).join(" || "));
   const bad = results.filter((r) => !r.ok);
   fs.writeFileSync(path.join(OUT, "results.json"), JSON.stringify({ at: new Date().toISOString(), passed: results.length - bad.length, total: results.length, results, metrics, mock: true }, null, 1));

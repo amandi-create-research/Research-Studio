@@ -498,6 +498,12 @@ const FIXED_OUTLINES = {
     { n: "5.8", de: "Modul Pauschale für Chancengleichheitsmaßnahmen", en: "Module Standard Allowance for Equity and Diversity", level: 2, fill: true, aux: true },
   ],
 };
+/* v2.5: maximum number of core sources and target number of cited sources per article type. For scoping reviews, meta-research and
+   systematic reviews inclusion stays unlimited; maxCore is the number of example studies passed to the synthesis, and the
+   reference target follows the journal. Both values can be changed per project (Konzept) and per type (Einstellungen). */
+const CORE_DEFAULTS = { commentary: [12, 15], policy_brief: [20, 25], perspective: [25, 40], essay: [25, 40], methnote: [20, 30], protocol: [25, 40], theoretical: [40, 70], narrative: [50, 80], book_chapter: [50, 80], dfg: [40, 60], ch_intro: [35, 50], ch_methods: [15, 25], ch_discussion: [40, 60], scoping: [40, 0], metaresearch: [40, 0], systematic: [40, 0] };
+const AGGREGATE_TYPES = new Set(["scoping", "metaresearch", "systematic"]);
+for (const [k, [m, t]] of Object.entries(CORE_DEFAULTS)) if (TYPES[k]) Object.assign(TYPES[k], { maxCore: m, refTarget: t || null });
 const fixedOutlineOf = (p) => FIXED_OUTLINES[typeInfo(p.type).fixed] || null;
 const secHeadOnly = (sec) => !!(sec && sec.headingOnly);
 const secIsEmpty = (sec) => !secHeadOnly(sec) && !(S.sections[sec.id] && S.sections[sec.id].text);
@@ -1235,6 +1241,7 @@ const TASK_PROFILES = {
   titlescreen: { de: "Titel-Vorscreening", tier: "quick", out: 2500, effort: "low", cache: true },
   screen: { de: "Screening", tier: "default", out: 4000, effort: "low", cache: true },
   extract: { de: "Datenextraktion", tier: "default", out: 6000, effort: "low", cache: true },
+  extract_short: { de: "Kurzextraktion (Ergänzungsquellen)", tier: "default", out: 1500, effort: "low", cache: true },
   appraise: { de: "Methodische Bewertung", tier: "default", out: 6000, effort: "medium", cache: true },
   ledger: { de: "Evidenzregister strukturieren", tier: "default", out: 6000, effort: "medium", cache: true },
   grade: { de: "Vertrauenswürdigkeit der Evidenz", tier: "complex", out: 4000, effort: "medium" },
@@ -1271,7 +1278,7 @@ const STAGES = [
   { id: "search", de: "Suchstrategie und Kalibrierung", tasks: ["strategy", "calibrate"], tier: "complex", why: "Suchbegriffe, Synonyme und Thesauruseinträge; ein mittleres Modell genügt meist." },
   { id: "titles", de: "Titel-Vorscreening", tasks: ["titlescreen"], tier: "quick", why: "Sortiert nur eindeutig unpassende Titel aus; sehr viele, einfache Anfragen." },
   { id: "screen", de: "Screening der Abstracts", tasks: ["screen"], tier: "default", why: "Viele Anfragen mit klaren Ein- und Ausschlusskriterien." },
-  { id: "extract", de: "Extraktion und methodische Bewertung", tasks: ["extract", "appraise"], tier: "default", why: "Strukturiertes Auslesen von Stichprobe, Design und Befunden je Studie." },
+  { id: "extract", de: "Extraktion und methodische Bewertung", tasks: ["extract", "extract_short", "appraise"], tier: "default", why: "Strukturiertes Auslesen von Stichprobe, Design und Befunden je Studie." },
   { id: "ledger", de: "Evidenzregister, GRADE und Neuheitsprüfung", tasks: ["ledger", "grade", "novelty"], tier: "default", why: "Ordnet Befunde zu Themen und Widersprüchen; mittlere Anforderungen." },
   { id: "plan", de: "Synthese und Argumentationsplan", tasks: ["synthesis", "visuals", "structure", "modelanalysis"], tier: "complex", why: "Bestimmt Gliederung, Überschriften und Argumentationslinie des Manuskripts." },
   { id: "write", de: "Manuskript schreiben", tasks: ["write", "expand", "condense", "abstract", "style"], tier: "complex", why: "Die sprachliche und argumentative Qualität des Textes hängt vor allem hiervon ab." },
@@ -1521,6 +1528,7 @@ async function ai(prompt, o = {}) {
   const content = json ? prompt + "\n\nReturn only the JSON value, without any text before or after it and without Markdown code fences." : prompt;
   const full = (o.cachePrefix ? o.cachePrefix + "\n\n" : "") + content;
   if (byteLen(full) > 900000) throw { kind: "ai", code: "prompt_too_large" };
+  if (full.length > PROMPT_MAX) logEvent("Hinweis: Prompt „" + ((TASK_PROFILES[task] || {}).de || task) + "“ hat " + full.length.toLocaleString("de-DE") + " Zeichen (über " + PROMPT_MAX.toLocaleString("de-DE") + ")");
   const cfg = taskCfg(task); const effort = o.effort || cfg.effort || "medium";
   const out = o.maxOut || outBudget(task, o.words);
   let cap = Math.min(64000, out + (EFFORT_ALLOWANCE[effort] || 6000));
@@ -2219,10 +2227,10 @@ const CITATION_RULES = [
   "- Match the strength of wording to the study design (e.g., cross-sectional data show associations, not effects).",
   "OUTPUT FORMAT: plain text paragraphs separated by one blank line. Optional sub-headings as a single line starting with \"### \". No Markdown bold or italics. No bullet lists unless the content genuinely requires a list.",
 ].join("\n");
-function sourcesBlock(recs, { abstractChars = 1500, withExtraction = true } = {}) {
+function sourcesBlock(recs, { abstractChars = 1500, withExtraction = true, maxQuotes = 3 } = {}) {
   return recs.map((r) => {
     const x = r.extraction || null;
-    const ev = (r.evidence || []).filter((e) => e.quote && e.vstatus !== "none");
+    const ev = (r.evidence || []).filter((e) => e.quote && e.vstatus !== "none").slice(0, maxQuotes);
     return [
       "[" + r.key + "] " + citeLabel(r) + " (" + (r.year || "n.d.") + "). " + r.title + (r.journal ? " " + journalName(r) + "." : ""),
       withExtraction && x ? "  Design: " + str(x.design) + (r.appraisal ? " | Appraisal: " + overallLabel(r.appraisal) + (r.appraisal.approved ? " (confirmed by author)" : " (preliminary)") : "") + (x.evidence_level ? " | Evidence level: " + ((EVIDENCE_LEVELS.find((l) => l[0] === x.evidence_level) || [, x.evidence_level])[1]) : "") + (x.rigour ? " | Methodological rigour: " + x.rigour + "/5" + (x.rigour_notes ? " (" + x.rigour_notes + ")" : "") : "") + "\n  Setting: " + str(x.setting) + " | Sample: " + str(x.sample) + "\n  Focus: " + str(x.intervention_or_concept) + " | Outcomes: " + str(x.outcomes_measures) + "\n  Findings: " + str(x.main_findings) + "\n  Limitations: " + str(x.limitations) : "",
@@ -2281,11 +2289,65 @@ function promptExtract(p, items) {
     'Reply with only JSON: an array, one object per study: [{"key": "R3", "design": string, "evidence_level": string, "rigour": 1-5, "rigour_notes": string, "setting": string, "sample": string (N and who), "population_detail": string, "intervention_or_concept": string, "comparator": string, "outcomes_measures": string, "main_findings": string, "limitations": string, "relevance_de": string (German, max 30 words), "evidence": [{"claim": string (one sentence), "quote": string (verbatim), "passage": string (passage id)}]}]',
   ].join("\n\n");
 }
+function promptExtractShort(p, recs) {
+  const nr = notReported(p);
+  const items = recs.map((r) => "=== [" + r.key + "] " + r.title + " (" + (r.year || "n.d.") + ")\nAbstract: " + (r.abstract ? trunc(r.abstract, 1500) : "(no abstract available)")).join("\n\n");
+  return [ctxBlock(p),
+    "TASK: Short extraction of supplementary sources. For each study give only the design, the sample and the main finding relevant to the research question, using ONLY its abstract. Never infer or compute values; write \"" + nr + "\" when information is absent. Write the fields in " + langName(p) + "; each field at most 25 words.",
+    "\"evidence_level\" is one of " + EVIDENCE_LEVELS.map((l) => "\"" + l[0] + "\"").join(", ") + ".",
+    "STUDIES:\n" + items,
+    'Reply with only JSON: an array, one object per study: [{"key": "R3", "design": string, "evidence_level": string, "sample": string, "main_findings": string}]',
+  ].join("\n\n");
+}
+/* v2.5: size guard. A prompt above PROMPT_MAX characters is rebuilt with shorter abstracts (700, 400, 0 characters) and then
+   fewer verbatim quotes per study; the reduction is logged. */
+const PROMPT_MAX = 250000;
+const PROMPT_LEVELS = [{ abs: 700, quotes: 3 }, { abs: 400, quotes: 3 }, { abs: 0, quotes: 3 }, { abs: 0, quotes: 1 }, { abs: 0, quotes: 0 }];
+function fitPrompt(build, label) {
+  let out = ""; let i = 0;
+  for (; i < PROMPT_LEVELS.length; i++) { out = build(PROMPT_LEVELS[i]); if (out.length <= PROMPT_MAX) break; }
+  if (i > 0) { const lv = PROMPT_LEVELS[Math.min(i, PROMPT_LEVELS.length - 1)]; logEvent("Prompt „" + label + "“ gekürzt, damit er unter " + PROMPT_MAX.toLocaleString("de-DE") + " Zeichen bleibt: Abstracts auf " + lv.abs + " Zeichen" + (lv.quotes < 3 ? ", wörtliche Belege auf " + lv.quotes + " je Studie" : "") + " (jetzt " + out.length.toLocaleString("de-DE") + " Zeichen)"); }
+  return out;
+}
+/* v2.5: frequencies per category across all included studies (charting table) for scoping reviews, meta-research and systematic reviews */
+function themeMap(p) { const m = new Map(); for (const f of ((p.ledger || {}).findings) || []) if (f.theme && !m.has(f.key)) m.set(f.key, f.theme); return m; }
+function chartingAggregates(p, inc) {
+  const nr = normQ(notReported(p)); const th = themeMap(p);
+  const cats = [["Design", (r) => (r.extraction && r.extraction.design) || (r.screen && r.screen.design)], ["Population", (r) => r.extraction && (r.extraction.population_detail || r.extraction.sample)], ["Setting", (r) => r.extraction && r.extraction.setting],
+    ["Year", (r) => { const y = Number(r.year); return y ? Math.floor(y / 5) * 5 + "–" + (Math.floor(y / 5) * 5 + 4) : ""; }], ["Theme", (r) => th.get(r.key) || (r.extraction && r.extraction.intervention_or_concept)]];
+  return cats.map(([label, get]) => {
+    const m = new Map();
+    for (const r of inc) { let v = str(get(r)).trim(); if (!v || normQ(v) === nr) v = "not reported"; const k = normQ(v).split(" ").slice(0, 6).join(" ") || "not reported"; const e = m.get(k) || { label: trunc(v, 60), keys: [] }; e.keys.push(r.key); m.set(k, e); }
+    return { label, rows: [...m.values()].sort((a, b) => b.keys.length - a.keys.length || keyNum(a.keys[0]) - keyNum(b.keys[0])) };
+  });
+}
+function aggregatesBlock(p, inc) {
+  const line = (x) => "- " + x.label + ": " + x.keys.length + " (" + x.keys.map((k) => "@" + k).join("; ") + ")";
+  return "FREQUENCIES ACROSS ALL " + inc.length + " INCLUDED STUDIES (from the charting table; the keys of each category allow you to cite groups of studies):\n" + chartingAggregates(p, inc).map((c) => c.label.toUpperCase() + ":\n" + c.rows.slice(0, 15).map(line).join("\n") + (c.rows.length > 15 ? "\n" + line({ label: (c.rows.length - 15) + " further categories", keys: c.rows.slice(15).flatMap((x) => x.keys) }) : "")).join("\n\n");
+}
+/* typical example studies: the best-ranked study of each design group in turn, until maxCore is reached */
+function exampleStudies(p, inc) {
+  const max = maxCoreOf(p) || 40; if (inc.length <= max) return inc;
+  const groups = new Map();
+  for (const { r } of rankCore(inc, "extract")) { const k = normQ((r.extraction && r.extraction.design) || (r.screen && r.screen.design) || "other").split(" ").slice(0, 3).join(" "); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
+  const G = [...groups.values()].sort((a, b) => b.length - a.length); const out = [];
+  for (let i = 0; out.length < max; i++) { let any = false; for (const g of G) if (g[i] && out.length < max) { out.push(g[i]); any = true; } if (!any) break; }
+  return out.sort((a, b) => keyNum(a.key) - keyNum(b.key));
+}
 function promptSynthesis(p, included, extra) {
   const isCh = TYPES[p.type].kind === "chapter";
   const total = targetWords(p);
   return [ctxBlock(p), criteriaBlock(p), findingsBlock(p), styleBlock(),
-    "INCLUDED STUDIES (evidence table with evidence level and methodological rigour, verified passages with their location):\n" + sourcesBlock(included, { abstractChars: 700 }),
+    ...(() => {
+      const lv = extra.level || PROMPT_LEVELS[0];
+      if (AGGREGATE_TYPES.has(p.type)) { const ex = exampleStudies(p, included);
+        return [aggregatesBlock(p, included),
+          "EXAMPLE STUDIES (" + ex.length + " typical studies of the " + included.length + " included, with evidence level, methodological rigour and verified passages):\n" + sourcesBlock(ex, { abstractChars: lv.abs, maxQuotes: lv.quotes }),
+          "CITING GROUPS: The results report the extent, range and nature of the evidence across all included studies. Cite groups of studies with the keys listed in the frequencies (e.g. [@R3; @R7; @R12]); the example studies illustrate typical cases. The complete list of included studies appears in the table of study characteristics, so the text need not cite every study individually."]; }
+      const core = included.filter(isCore); const supp = included.filter((r) => !isCore(r));
+      return ["INCLUDED STUDIES (core sources: evidence table with evidence level and methodological rigour, verified passages with their location):\n" + sourcesBlock(core, { abstractChars: lv.abs, maxQuotes: lv.quotes }),
+        supp.length ? "SUPPLEMENTARY SOURCES (" + supp.length + " further included records with a one-line summary from a short extraction; cite them only for what this one-line summary supports, never as the main support of a theme):\n" + supp.map(compactRecordLine).join("\n") : ""];
+    })(),
     extra.searchFacts ? "SEARCH AND SELECTION FACTS:\n" + extra.searchFacts : "",
     genreBlock(p), planBlock(p, 12000), fixedOutlineBlock(p),
     extra.structure ? "STRUCTURE, ARGUMENTATION AND WORD DISTRIBUTION OF PUBLISHED MODEL ARTICLES (orientation, never a template to copy). Take from them the conventions of the genre: the order of the main parts, the function each part has in the argument, the approximate share of words per part and the way tables and figures are used. Derive an independent outline for THIS manuscript from its own question and evidence. Use your own headings; adopt a heading of a model article only where it is a fixed convention (e.g. Introduction, Methods, Results, Discussion).\n" + extra.structure : "",
@@ -2427,13 +2489,13 @@ function promptStyleProfile(texts, stats) {
     'Reply with only JSON: {"language": string, "summary_de": string (German, max 70 words), "sentence_structure": [string] (3 to 5 rules), "argument_patterns": [string] (3 to 5 rules: how paragraphs and arguments are built, how evidence, limitations and counterpositions are introduced), "wording": [string] (3 to 6 rules: register, hedging, person and voice, typical connectors, preferred technical terms and spellings), "preferred_phrases": [string] (up to 10 short generic formulations the author uses habitually), "avoids": [string] (up to 5 things this author visibly does not do)}',
   ].join("\n\n");
 }
-function promptVisuals(p, inc) {
+function promptVisuals(p, inc, lv = PROMPT_LEVELS[0]) {
   const syn = p.synthesis || {};
   return [ctxBlock(p), genreBlock(p),
     "MANUSCRIPT OUTLINE:\n" + (p.outline || []).map((s) => (s.level === 2 ? "   " : "") + "- " + s.heading).join("\n"),
     syn.themes ? "APPROVED SYNTHESIS (themes):\n" + syn.themes.map((t) => "- " + t.title + ": " + t.summary).join("\n") : "",
     (p.modelArticles && p.modelArticles.visuals) ? "HOW MODEL ARTICLES OF THIS GENRE USE TABLES AND FIGURES: " + p.modelArticles.visuals : "",
-    "INCLUDED STUDIES (evidence table):\n" + sourcesBlock(inc, { abstractChars: 0 }),
+    "INCLUDED STUDIES (evidence table):\n" + sourcesBlock(inc, { abstractChars: 0, maxQuotes: lv.quotes }),
     "TASK: Propose at most two conceptual or comparative tables that would carry content of this manuscript better than running text (e.g. a comparison of approaches, definitions, or findings across studies). Build every cell only from the evidence table and the approved synthesis above; never add knowledge from elsewhere. Every cell that states something about studies ends with the keys of these studies, e.g. [@R3; @R7]. At most 5 columns and 8 rows, at most 30 words per cell, written in " + langName(p) + ". If no such table adds value, return an empty array. Do not propose a table of study characteristics, a PRISMA flow diagram or a table of evidence levels; the app creates these from its data.",
     'Reply with only JSON: {"tables": [{"title": string (APA style table title, ' + langName(p) + '), "placement": string (exact heading of the section the table belongs to), "columns": [string], "rows": [[string]], "note": string (table note or ""), "rationale_de": string (German, max 30 words)}]}',
   ].filter(Boolean).join("\n\n");
@@ -2933,6 +2995,154 @@ const S = {
   streaming: null, reviseOpen: null, drawer: null, conn: {},
 };
 const included = () => S.records.filter((r) => r.screen && r.screen.decision === "include");
+/* ---- v2.5: core and supplementary sources ----
+   Core sources (r.core = true): full extraction, appraisal, evidence ledger; they enter synthesis and writing in full.
+   Supplementary sources: short extraction (design, sample, main finding) and only one-line summaries in synthesis and writing.
+   Projects of earlier versions keep all included sources as core until the author activates the limit (p.coreActive). */
+const coreLimited = (p) => !!p && p.coreActive === true && !AGGREGATE_TYPES.has(p.type) && maxCoreOf(p) > 0;
+const isCore = (r) => !coreLimited(S.project) || r.core === true;
+const needsExtraction = (r) => !r.extraction || (isCore(r) && r.extraction.short === true);
+/* core source with full extraction: appraisal, evidence ledger and verbatim evidence */
+const fullExtracted = (r) => !!r.extraction && r.extraction.short !== true && isCore(r);
+function maxCoreOf(p) {
+  const v = Number(p && p.maxCore); if (v > 0) return Math.round(v);
+  const s = ((S.settings && S.settings.coreDefaults) || {})[p && p.type] || {}; if (Number(s.maxCore) > 0) return Math.round(Number(s.maxCore));
+  return (TYPES[p && p.type] || {}).maxCore || 0;
+}
+/* upper limit for the reference list: a limit in the author guidelines wins over the project value, the setting and the type default */
+function refLimitFromGuidelines(text) {
+  const t = String(text || "").replace(/\s+/g, " ");
+  const pats = [/(?:no more than|not more than|not exceed(?:ing)?|a maximum of|maximum of|max(?:imum)?\.?|up to|at most|limited to|limit of|fewer than)\s*(\d{1,3})\s*(?:references|refs\b|citations|cited works|literature references)/i,
+    /(?:references?|reference list|bibliography|citations)[^.;]{0,40}?(?:limited to|no more than|not more than|should not exceed|must not exceed|not exceed|maximum(?: of)?|max\.?|up to|at most)\s*(\d{1,3})/i,
+    /(\d{1,3})\s*(?:references|citations)\s*(?:maximum|max\.?|at most|or fewer|or less)/i,
+    /(?:höchstens|maximal|max\.?|bis zu|nicht mehr als)\s*(\d{1,3})\s*(?:Literaturangaben|Literaturstellen|Literaturverweise|Literaturzitate|Referenzen|Quellen|Zitate)/i,
+    /(?:Literaturangaben|Literaturverzeichnis|Referenzen|Literatur)[^.;]{0,40}?(?:höchstens|maximal|max\.?|bis zu|nicht mehr als)\s*(\d{1,3})/i];
+  for (const re of pats) { const m = t.match(re); if (m) { const n = Number(m[1]); if (n >= 3 && n <= 500) return n; } }
+  return 0;
+}
+function refTargetOf(p) {
+  const g = refLimitFromGuidelines(p && p.guidelines); if (g) return { n: g, src: "guidelines" };
+  const v = Number(p && p.refTarget); if (v > 0) return { n: Math.round(v), src: "project" };
+  const s = ((S.settings && S.settings.coreDefaults) || {})[p && p.type] || {}; if (Number(s.refTarget) > 0) return { n: Math.round(Number(s.refTarget)), src: "settings" };
+  const t = (TYPES[p && p.type] || {}).refTarget; return t ? { n: t, src: "type" } : { n: 0, src: "" };
+}
+/* Weights of the core-source ranking. Every component is scaled to 0..1; the rank value is the weighted sum (0..1), ties are
+   broken by the record key, so the selection is deterministic. "screen": first selection after screening. "extract": after the
+   extraction, when evidence level and methodological rigour are known (missing values count as 0.5). */
+const CORE_WEIGHTS = {
+  screen: { relevance: 0.45, design: 0.25, recency: 0.15, fulltext: 0.15 },
+  extract: { relevance: 0.35, design: 0.05, evidence: 0.2, rigour: 0.2, recency: 0.1, fulltext: 0.1 },
+};
+const DESIGN_SCORES = [[/meta-?analy|systematic review|umbrella/i, 1], [/random|\brct\b|trial/i, 0.9], [/cohort|longitudinal|prospective|retrospective/i, 0.75], [/case-?control/i, 0.65], [/quasi|non-?randomi|controlled/i, 0.7], [/qualitative|interview|focus group|mixed/i, 0.55], [/cross-?sectional|survey|registry|prevalence/i, 0.55], [/validation|psychometric|instrument/i, 0.55], [/guideline|consensus|delphi/i, 0.5], [/review/i, 0.45], [/case (report|series)|editorial|comment|opinion|letter/i, 0.2]];
+const LEVEL_SCORES = { sr_ma: 1, rct: 0.9, nrct: 0.75, cohort: 0.7, casecontrol: 0.6, cross: 0.5, prepost: 0.45, qual: 0.55, mixed: 0.55, case: 0.2, psychometric: 0.55, review: 0.45, guideline: 0.5, theory: 0.3, other: 0.35 };
+function coreScore(r, phase, maxYear) {
+  const W = CORE_WEIGHTS[phase] || CORE_WEIGHTS.screen; const s = r.screen || {}; const x = r.extraction || {};
+  const dl = String(s.design || x.design || "");
+  const y = Number(r.year) || 0;
+  const v = { relevance: s.relevance ? (Math.min(5, Math.max(1, Number(s.relevance))) - 1) / 4 : 0.5, design: dl ? (DESIGN_SCORES.find(([re]) => re.test(dl)) || [0, 0.4])[1] : 0.4,
+    recency: y && maxYear ? Math.max(0, 1 - (maxYear - y) / 20) : 0, fulltext: r.fulltext ? 1 : r.pmcid || (r.oa && r.oa.status === "open") ? 0.7 : r.abstract ? 0.4 : 0,
+    evidence: x.evidence_level ? (LEVEL_SCORES[x.evidence_level] != null ? LEVEL_SCORES[x.evidence_level] : 0.4) : 0.5, rigour: x.rigour ? (Number(x.rigour) - 1) / 4 : 0.5 };
+  return Object.entries(W).reduce((a, [k, w]) => a + w * v[k], 0);
+}
+function rankCore(recs, phase) {
+  const maxYear = Math.max(0, ...included().map((r) => Number(r.year) || 0));
+  return recs.map((r) => ({ r, s: Math.round(coreScore(r, phase, maxYear) * 1000) / 1000 })).sort((a, b) => b.s - a.s || keyNum(a.r.key) - keyNum(b.r.key));
+}
+const corePhase = () => included().some((r) => r.extraction && !r.extraction.short) ? "extract" : "screen";
+const coreFixed = (r) => r.corePin === true || r.coreBy === "user";
+function coreSnapshot(p, by) { const inc = included(); p.coreSel = { at: nowISO(), by, max: maxCoreOf(p), keys: inc.filter((r) => r.core === true).map((r) => r.key), n: inc.length }; }
+/* assigns core flags to included sources without a decision (first selection, newly included sources fill free places) */
+function syncCore(save = true) {
+  const p = S.project; if (!coreLimited(p)) return false;
+  const inc = included(); const max = maxCoreOf(p); const ch = new Set();
+  const gone = S.records.filter((r) => r.core === true && !(r.screen && r.screen.decision === "include"));
+  for (const r of gone) { delete r.core; delete r.coreBy; ch.add(r); }
+  for (const r of inc) if (r.corePin === true && r.core !== true) { r.core = true; ch.add(r); }
+  const und = inc.filter((r) => r.core !== true && r.core !== false);
+  let room = max - inc.filter((r) => r.core === true).length;
+  if (und.length) for (const { r } of rankCore(und, und.every((r) => r.extraction && !r.extraction.short) ? "extract" : "screen")) { r.core = room > 0; if (r.core) room--; ch.add(r); }
+  if (gone.length && room > 0) for (const { r } of rankCore(inc.filter((r) => r.core === false && !coreFixed(r)), corePhase()).slice(0, Math.min(room, gone.length))) { r.core = true; ch.add(r); }
+  if (!ch.size) return false;
+  coreSnapshot(p, p.coreSel ? "auto" : "screen");
+  if (save) { ch.forEach((r) => saveRecord(r).catch(() => {})); saveProjectSoon(); }
+  return true;
+}
+/* switch or pin by the author; if the core grows beyond the maximum, the lowest-ranked source that is neither pinned nor chosen by the author moves to the supplementary sources */
+function setCore(r, on, pin) {
+  const p = S.project; const max = maxCoreOf(p);
+  if (pin !== undefined) r.corePin = !!pin;
+  r.core = !!on || r.corePin === true; r.coreBy = "user";
+  const moved = [];
+  if (r.core) {
+    const cand = rankCore(included().filter((x) => x.core === true && x !== r && !coreFixed(x)), corePhase()).reverse();
+    for (const { r: y } of cand) { if (included().filter((x) => x.core === true).length <= max) break; y.core = false; moved.push(y); }
+  }
+  coreSnapshot(p, "user");
+  [r, ...moved].forEach((x) => saveRecord(x).catch(() => {})); saveProjectSoon();
+  if (moved.length) toast(moved.map((x) => x.key).join(", ") + " " + (moved.length > 1 ? "sind" : "ist") + " dafür Ergänzungsquelle geworden (niedrigster Rangwert).");
+  render();
+}
+/* after the extraction: the ranking with evidence level and rigour may favour other sources; the swap is only proposed */
+function coreProposal() {
+  const p = S.project; if (!coreLimited(p)) return null;
+  const inc = included(); const max = maxCoreOf(p);
+  const fixedIn = inc.filter((r) => r.corePin === true || (r.coreBy === "user" && r.core === true));
+  const free = inc.filter((r) => !coreFixed(r));
+  const ideal = new Set([...fixedIn, ...rankCore(free, "extract").map((x) => x.r).slice(0, Math.max(0, max - fixedIn.length))].map((r) => r.key));
+  const add = free.filter((r) => ideal.has(r.key) && r.core !== true).map((r) => r.key);
+  const remove = free.filter((r) => !ideal.has(r.key) && r.core === true).map((r) => r.key);
+  return add.length || remove.length ? { at: nowISO(), add, remove, sig: hashStr(add.join() + "|" + remove.join()) } : null;
+}
+function applyCoreSwap() {
+  const p = S.project; const sw = p.coreSwap; if (!sw) return;
+  const ch = [...sw.add.map((k) => [k, true]), ...sw.remove.map((k) => [k, false])].map(([k, v]) => { const r = recByKey(k); if (r) r.core = v; return r; }).filter(Boolean);
+  p.coreSwap = null; coreSnapshot(p, "swap"); ch.forEach((r) => saveRecord(r).catch(() => {})); saveProjectSoon();
+  logEvent("Kernquellen getauscht: " + sw.add.length + " in den Kern (" + sw.add.join(", ") + "), " + sw.remove.length + " in die Ergänzung (" + sw.remove.join(", ") + ")");
+  if (sw.add.length) toast("Die neuen Kernquellen brauchen noch die vollständige Extraktion: „Daten extrahieren“.");
+  render();
+}
+function dismissCoreSwap() { const p = S.project; if (!p.coreSwap) return; p.coreSwapDismissed = p.coreSwap.sig; p.coreSwap = null; saveProjectSoon(); render(); }
+/* activates the limit for a project of an earlier version: a fresh ranking among all sources not chosen by the author; nothing is excluded */
+function activateCore() {
+  const p = S.project; p.coreActive = true;
+  for (const r of included()) if (!coreFixed(r)) delete r.core;
+  syncCore(false); included().forEach((r) => saveRecord(r).catch(() => {}));
+  logEvent("Begrenzung der Kernquellen aktiviert: " + included().filter(isCore).length + " Kern, " + included().filter((r) => !isCore(r)).length + " Ergänzung");
+  saveProjectNow().catch(() => {}); render();
+}
+/* new maximum: sources not chosen by the author are ranked again */
+function reselectCore() { const p = S.project; if (!coreLimited(p)) return; for (const r of included()) if (!coreFixed(r)) delete r.core; syncCore(false); included().forEach((r) => saveRecord(r).catch(() => {})); saveProjectSoon(); }
+function corePanel(locked) {
+  const p = S.project; const inc = included(); if (p.type === "ch_methods" || !inc.length) return null;
+  const max = maxCoreOf(p);
+  if (AGGREGATE_TYPES.has(p.type)) return panel("Kernquellen", null, h("p", { class: "small muted", style: "max-width:76ch", id: "core-agg" }, "Bei diesem Format bleibt der Einschluss unbegrenzt: alle " + inc.length + " eingeschlossenen Studien werden vollständig extrahiert; die Synthese erhält Häufigkeiten je Kategorie (Design, Population, Setting, Jahr, Thema) und höchstens " + max + " typische Beispielstudien, der Ergebnisteil zitiert Gruppen von Studien, und die vollständige Liste steht in der Tabelle der Studienmerkmale."));
+  if (!coreLimited(p)) return panel("Kernquellen", btn("Begrenzung aktivieren", activateCore, { size: "sm", disabled: locked || !max, id: "core-activate" }),
+    h("p", { class: "small muted", style: "max-width:76ch" }, "Alle " + inc.length + " eingeschlossenen Quellen gelten als Kernquellen. Mit der Begrenzung gehen höchstens " + max + " Kernquellen vollständig in Synthese und Schreiben ein; die übrigen werden Ergänzungsquellen mit Kurzextraktion. Nichts wird ausgeschlossen."));
+  syncCore();
+  const core = inc.filter(isCore); const supp = inc.filter((r) => !isCore(r));
+  const rk = new Map(rankCore(inc, corePhase()).map((x) => [x.r.key, x.s]));
+  const row = (r) => h("div", { class: "between rec", style: "padding:6px 10px;flex-wrap:nowrap" },
+    h("div", { style: "min-width:0" }, h("span", { class: "keytag" }, r.key), " " + citeLabel(r) + " (" + (r.year || "o. J.") + ")", h("div", { class: "tiny muted" }, trunc(r.title, 90)),
+      h("div", { class: "tiny muted" }, "Rangwert " + (rk.get(r.key) || 0).toLocaleString("de-DE") + (r.screen && r.screen.relevance ? " · Relevanz " + r.screen.relevance + "/5" : "") + (r.extraction && r.extraction.short ? " · Kurzextraktion" : "") + (r.coreBy === "user" && !r.corePin ? " · von dir gewählt" : ""))),
+    h("div", { class: "btn-row", style: "flex-wrap:nowrap" }, h("label", { class: "check small" }, h("input", { type: "checkbox", checked: isCore(r), disabled: locked, id: "core-" + r.key, onchange: (e) => setCore(r, e.target.checked, e.target.checked ? undefined : false) }), "Kern"),
+      btn(r.corePin ? "Angeheftet" : "Anheften", () => setCore(r, true, !r.corePin), { size: "xs", kind: r.corePin ? "primary" : "ghost", pressed: !!r.corePin, disabled: locked, id: "pin-" + r.key })));
+  const sw = p.coreSwap;
+  return panel("Kernquellen", null, h("div", { class: "stack" },
+    h("div", { class: "row" }, h("span", { id: "core-count" }, chip("Kernquellen " + core.length + " von höchstens " + max, core.length > max ? "warn" : "ok", { dot: true })), chip(supp.length + " Ergänzungsquellen"), p.coreSel ? h("span", { class: "tiny muted" }, "Auswahl gespeichert am " + fmtDate(p.coreSel.at)) : null),
+    h("p", { class: "small muted", style: "max-width:76ch" }, "Kernquellen werden vollständig extrahiert, methodisch bewertet und gehen mit ihren Belegstellen in Synthese und Schreiben ein. Ergänzungsquellen erhalten eine Kurzextraktion (Design, Stichprobe, Hauptbefund), erscheinen nur als Einzeiler und werden nur für das zitiert, was dieser Einzeiler trägt. Die Rangfolge ergibt sich aus Relevanz im Screening, Design, Aktualität und Volltext, nach der Extraktion zusätzlich aus Evidenzniveau und methodischer Strenge. Angeheftete Quellen bleiben immer Kern."),
+    sw ? h("div", { class: "note warn small", id: "core-swap" }, h("b", null, "Vorschlag nach der Extraktion. "), "Mit Evidenzniveau und methodischer Strenge ergibt sich eine andere Auswahl: " + (sw.add.length ? sw.add.join(", ") + " in den Kern" : "") + (sw.add.length && sw.remove.length ? ", " : "") + (sw.remove.length ? sw.remove.join(", ") + " in die Ergänzung" : "") + ". Erst nach deiner Bestätigung wird getauscht. ",
+      btn("Tausch übernehmen", applyCoreSwap, { size: "xs", kind: "primary", id: "core-swap-apply", disabled: locked }), " ", btn("Verwerfen", dismissCoreSwap, { size: "xs", kind: "ghost" })) : null,
+    h("details", null, h("summary", { class: "small", style: "cursor:pointer" }, "Kernquellen (" + core.length + ")"), h("div", { class: "stack-s", style: "margin-top:8px" }, core.slice(0, 200).map(row))),
+    supp.length ? h("details", null, h("summary", { class: "small", style: "cursor:pointer" }, "Ergänzungsquellen (" + supp.length + ")"), h("div", { class: "stack-s", style: "margin-top:8px" }, supp.slice(0, 200).map(row))) : null));
+}
+function refCounterChip(p) {
+  const n = allCitedKeys().size; const t = refTargetOf(p);
+  return h("span", { id: "ref-count" }, chip("zitierte Quellen " + n + (t.n ? " von " + (t.src === "guidelines" ? "höchstens " : "Richtwert ") + t.n : ""), t.n && n > t.n ? "bad" : "", { title: t.src === "guidelines" ? "Höchstzahl aus den Autorenrichtlinien" : t.n ? "Richtwert für diesen Artikeltyp" : "" }));
+}
+function refOverNote(p) {
+  const n = allCitedKeys().size; const t = refTargetOf(p); if (!t.n || n <= t.n) return null;
+  return h("div", { class: "note warn small", id: "ref-over", style: "margin-top:8px" }, "Das Manuskript zitiert " + n + " Quellen; " + (t.src === "guidelines" ? "die Autorenrichtlinien erlauben höchstens " : "der Richtwert für diesen Artikeltyp liegt bei ") + t.n + ". Fasse Belege zusammen, wo mehrere Quellen dieselbe Aussage stützen, und streiche nachrangige Zitationen. Der Gesamtdurchgang der Gutachter prüft das mit.");
+}
 const recByKey = (k) => S.records.find((r) => r.key === k);
 const stageTitle = (st) => st === "suche" && S.project && S.project.type === "ch_methods" ? "Methodenliteratur" : STAGE_INFO[st].t;
 const isLocked = (stage) => { const st = stagesFor(S.project.type); const i = st.indexOf(stage); return i > 0 && stage !== "export" && S.project.stages[st[i - 1]] !== "approved"; };
@@ -3196,7 +3406,7 @@ async function createProject() {
   if (!np.question.trim()) { toast(np.type === "ch_methods" ? "Beschreibe kurz, worum es in deiner Studie geht." : "Formuliere zuerst eine Forschungsfrage.", "bad"); return; }
   const id = "p_" + uid();
   const p = {
-    id, mode: np.mode || "academic", schemaVersion: 3, glossary: [], title: np.title.trim() || trunc(np.question.trim(), 80), type: np.type, question: np.question.trim(), lang: np.lang, journal: np.journal.trim(), guidelines: "",
+    id, mode: np.mode || "academic", schemaVersion: 3, glossary: [], coreActive: true, coreSwap: null, title: np.title.trim() || trunc(np.question.trim(), 80), type: np.type, question: np.question.trim(), lang: np.lang, journal: np.journal.trim(), guidelines: "",
     words: np.words, pages: np.pages, absWords: TYPES[np.type].absWords || 250, visuals: [], autoRevise: false, describeWorkflow: false, createdAt: nowISO(), updatedAt: nowISO(), stages: {}, nextKey: 1, dupesRemoved: 0, searchRuns: [], outline: [],
     ms: { title: "", abstract: "", keywords: "" }, konzept: null, synthesis: null, keyFindings: [], modelArticles: { items: [], structure: null, summary: "" },
     strategy: { blocks: [], date_from: "", date_to: "", rationale_de: "", useOpenalex: true, openalexMax: 200, humans: true, langs: ["english", "german"], maxRecords: null, autoCalibrate: true, calibration: [] }, checkpoints: "key", budget: S.settings.budget || 0, usage: { input: 0, output: 0, cost: 0, calls: 0 },
@@ -3231,7 +3441,7 @@ async function openProject(id) {
     S.review = review || {}; S.log = log && log.entries ? log : { entries: [] }; S.chapters = chapters && chapters.items ? chapters : { items: [] };
   } catch (e) { toast("Das Projekt konnte nicht vollständig geladen werden: " + errText(e), "bad"); }
   S.loadingProject = false;
-  if (S.project && S.project.id === id) { migrateProject(S.project); if (S.project.stages.evidenz === "approved" && !(S.project.ledger && S.project.ledger.builtAt) && included().some((r) => r.extraction)) { buildLedger(); logEvent("Evidenzregister beim Öffnen aus der vorhandenen Extraktion aufgebaut (Umstellung auf Version 2.3)"); saveProjectNow().catch(() => {}); } if (sanitizeApprovals()) saveProjectNow().catch(() => {}); S.stage = firstOpenStage(); }
+  if (S.project && S.project.id === id) { migrateProject(S.project); if (!coreLimited(S.project)) for (const r of included()) if (r.core == null) r.core = true; if (S.project.stages.evidenz === "approved" && !(S.project.ledger && S.project.ledger.builtAt) && included().some((r) => r.extraction)) { buildLedger(); logEvent("Evidenzregister beim Öffnen aus der vorhandenen Extraktion aufgebaut (Umstellung auf Version 2.3)"); saveProjectNow().catch(() => {}); } if (sanitizeApprovals()) saveProjectNow().catch(() => {}); S.stage = firstOpenStage(); }
   render();
 }
 
@@ -3312,6 +3522,7 @@ function stageKonzept() {
       isCh ? field("Umfang in Seiten", inp(p.pages, (v) => { p.pages = Math.max(1, Number(v) || 1); saveProjectSoon(); }, { id: "k-pages", type: "number", min: 1 }), "≈ " + targetWords(p) + " Wörter")
         : field("Umfang in Wörtern", inp(p.words, (v) => { p.words = Math.max(500, Number(v) || 0); saveProjectSoon(); }, { id: "k-words", type: "number", step: 500 }), "Haupttext ohne Abstract und Literatur")),
     field("Autorenrichtlinien der Zeitschrift (optional)", ta(p.guidelines, (v) => { p.guidelines = v; saveProjectSoon(); }, { id: "k-g", rows: 4, placeholder: "Füge Wortlimit, Abstract-Struktur, Gliederungs- und Zitiervorgaben aus den Author Guidelines ein." }), "Fließt in Gliederung, Schreiben, Abstract und Gutachten ein."))));
+  if (p.type !== "ch_methods") c.push(sourceScopePanel());
   if (p.type === "ch_discussion") c.push(panelChapters());
   if (typeInfo(p.type).plan) c.push(panelPlan());
   c.push(journalPanel());
@@ -3319,6 +3530,16 @@ function stageKonzept() {
   c.push(panel("Fragestellung schärfen", btn(k ? "Neu vorschlagen" : "Mit " + AIN() + " schärfen", doKonzept, { kind: k ? "" : "primary", icon: "spark", run: true }),
     k ? konzeptEditor(k) : empty(AIN() + " formuliert die Frage präzise, wählt das passende Rahmenmodell (PCC, PICO, PEO oder SPIDER) und leitet operationale Ein- und Ausschlusskriterien für das Screening ab. Alles bleibt danach editierbar.")));
   return stageShell("konzept", "Lege Frage, Umfang und Zielzeitschrift fest und leite überprüfbare Kriterien ab.", c);
+}
+function sourceScopePanel() {
+  const p = S.project; const agg = AGGREGATE_TYPES.has(p.type); const gl = refLimitFromGuidelines(p.guidelines); const T = TYPES[p.type] || {};
+  const upd = (k) => (v) => { const n = Math.max(0, Math.round(Number(v) || 0)); p[k] = n || null; if (k === "maxCore" && coreLimited(p)) reselectCore(); saveProjectSoon(); };
+  return panel("Quellenumfang", null, h("div", { class: "stack" },
+    h("div", { class: "grid2" },
+      field(agg ? "Beispielstudien in der Synthese (höchstens)" : "Kernquellen (höchstens)", inp(p.maxCore || "", upd("maxCore"), { id: "k-maxcore", type: "number", min: 1, placeholder: String(maxCoreOf(Object.assign({}, p, { maxCore: null }))) }), agg ? "Der Einschluss bleibt unbegrenzt." : "Leer: Vorgabe für " + typeInfo(p.type).de + " (" + (T.maxCore || "–") + ")."),
+      field("Richtwert Literaturangaben", inp(p.refTarget || "", upd("refTarget"), { id: "k-reftarget", type: "number", min: 1, placeholder: T.refTarget ? String(T.refTarget) : "nach Zeitschrift" }), gl ? "Die Autorenrichtlinien begrenzen auf höchstens " + gl + " Literaturangaben; diese Grenze gilt vorrangig." : "Eine Grenze in den Autorenrichtlinien gilt vorrangig.")),
+    gl ? h("div", { class: "note small", id: "k-refguide" }, "Aus den Autorenrichtlinien erkannt: höchstens " + gl + " Literaturangaben.") : null,
+    !agg && !coreLimited(p) && p.coreActive === false ? h("p", { class: "small muted" }, "Dieses Projekt stammt aus einer früheren Version: alle eingeschlossenen Quellen gelten als Kernquellen. Die Begrenzung lässt sich im Screening oder in der Extraktion aktivieren.") : null));
 }
 function panelPlan() {
   const p = S.project; const m = p.methodSpec || (p.methodSpec = { methodType: "", details: "" }); const req = typeInfo(p.type).plan === "required";
@@ -3535,18 +3756,19 @@ function stageScreening() {
   return stageShell("screening", AIN("default") + " prüft Titel und Abstracts gegen deine Kriterien. Du bestätigst oder änderst jede Entscheidung.", [
     panel("Stand", h("div", { class: "btn-row" }, btn("Ungeprüfte prüfen (" + c.unscreened + ")", () => doScreen(false), { kind: "primary", icon: "spark", run: true, disabled: locked || !c.unscreened }), btn("KI-Entscheidungen erneuern", () => doScreen(true), { kind: "ghost", size: "sm", run: true, disabled: locked || !c.total })),
       h("div", { class: "prisma" }, [["Bibliothek", c.total], ["Gescreent", c.screened], ["Eingeschlossen", c.included], ["Unklar", c.unsure], ["Ausgeschlossen", c.excluded]].map(([l, n]) => h("div", null, h("b", null, String(n)), h("span", null, l)))),
-      isArt ? h("p", { class: "small muted", style: "margin-top:10px" }, "Für ein gut handhabbares Review mit Evidenztabelle sind 10 bis 15 Kernstudien ein sinnvoller Rahmen. Unklare Fälle bitte selbst entscheiden.") : null,
+      isArt ? h("p", { class: "small muted", style: "margin-top:10px" }, AGGREGATE_TYPES.has(p.type) ? "Der Einschluss bleibt bei diesem Format unbegrenzt. Unklare Fälle bitte selbst entscheiden." : "Höchstens " + maxCoreOf(p) + " Kernquellen gehen vollständig in Synthese und Schreiben ein; weitere Einschlüsse werden Ergänzungsquellen. Unklare Fälle bitte selbst entscheiden.") : null,
       (k.inclusion || []).length ? h("details", { style: "margin-top:10px" }, h("summary", { class: "small", style: "cursor:pointer" }, "Kriterien anzeigen"),
         h("div", { class: "grid2", style: "margin-top:8px" }, h("div", null, h("div", { class: "label" }, "Einschluss"), h("ul", { class: "small" }, k.inclusion.map((x) => h("li", null, x)))), h("div", null, h("div", { class: "label" }, "Ausschluss"), h("ul", { class: "small" }, (k.exclusion || []).map((x) => h("li", null, x)))))) : null),
     h("section", { class: "panel" },
       h("div", { class: "tabs", role: "tablist" }, tabs.map(([v, l, n]) => h("button", { type: "button", role: "tab", "aria-selected": String(F === v), onclick: () => { S.screenFilter = v; render(); } }, l + " (" + n + ")"))),
       list.length ? h("div", { class: "stack-s" }, list.slice(0, 150).map((r) => recRow(r, { screen: true, extra: screenControls(r) })), list.length > 150 ? h("p", { class: "small muted" }, "Die ersten 150 von " + list.length + " werden gezeigt. Nutze die Filter.") : null)
         : empty(S.records.length ? "Keine Datensätze in dieser Ansicht." : "Noch keine Datensätze. Führe zuerst die Recherche aus.")),
+    corePanel(locked),
   ]);
 }
 function screenControls(r) {
   const s = r.screen || {};
-  const set = (d) => { r.screen = Object.assign({}, s, { decision: d, by: "user", at: nowISO() }); saveRecord(r).catch(() => {}); render(); };
+  const set = (d) => { r.screen = Object.assign({}, s, { decision: d, by: "user", at: nowISO() }); saveRecord(r).catch(() => {}); syncCore(); render(); };
   const lbl = { include: ["Einschluss", "ok"], exclude: ["Ausschluss", ""], unsure: ["Unklar", "warn"] };
   return h("div", { class: "between", style: "border-top:1px solid var(--rule);padding-top:8px" },
     h("div", { class: "row small", style: "min-width:0;flex:1 1 300px" },
@@ -3561,7 +3783,7 @@ function stageExtraktion() {
   const p = S.project; const locked = isLocked("extraktion"); const inc = included();
   const ctx = buildRefCtx(S.records);
   const unprepared = inc.filter((r) => (!isVerified(r) && !isUserMeta(r)) || (r.pmcid && !r.fulltext)).length;
-  const notEx = inc.filter((r) => !r.extraction).length;
+  const notEx = inc.filter(needsExtraction).length;
   const prep = panel("Quellen vorbereiten", btn("Metadaten prüfen und Volltexte holen", doPrepare, { kind: unprepared ? "primary" : "", icon: "search", run: true, disabled: locked || !inc.length }),
     !S.settings.contactEmail ? h("div", { class: "note small", style: "margin-bottom:8px" }, "Für die Suche nach offenen Volltexten über Unpaywall trage unter Einstellungen › Datenbanken eine Kontakt-E-Mail ein. ", btn("Einstellungen", openSettings, { size: "xs" })) : null,
     h("p", { class: "small muted" }, "Die App verifiziert bibliografische Angaben über PubMed oder Crossref und lädt frei verfügbare Volltexte aus Europe PMC und, über Unpaywall, von anderen legalen Open-Access-Quellen. Eigene PDFs kannst du je Studie ergänzen; sie werden seitenweise gelesen, damit jede Belegstelle eine Seitenangabe erhält."),
@@ -3577,12 +3799,12 @@ function stageExtraktion() {
     rows.length ? h("p", { class: "tiny muted" }, "Sortiert nach methodischer Güte (1 bis 5) und Relevanz. Die Synthese gewichtet die Befunde entsprechend.") : null,
     rows.length ? h("div", { class: "tbl-wrap" }, h("table", { class: "tbl" }, h("thead", null, h("tr", null, ["Studie", "Design und Evidenz", "Stichprobe", "Fokus", "Zentrale Befunde", "Belege"].map((x) => h("th", null, x)))),
       h("tbody", null, rows.map((r) => { const x = r.extraction; const e = r.evidence || []; return h("tr", { class: "click", onclick: () => openInspector([r.key]), tabindex: "0", onkeydown: (ev2) => { if (ev2.key === "Enter") openInspector([r.key]); } },
-        h("td", null, h("span", { class: "keytag" }, r.key), h("div", null, citeLabel(ctx.get(r.key) || r) + " (" + citeYear(ctx.get(r.key) || r) + ")")),
+        h("td", null, h("span", { class: "keytag" }, r.key), h("div", null, citeLabel(ctx.get(r.key) || r) + " (" + citeYear(ctx.get(r.key) || r) + ")"), !isCore(r) ? h("div", { class: "tiny muted" }, x.short ? "Ergänzung · Kurzextraktion" : "Ergänzung") : null),
         h("td", null, trunc(x.design, 80), x.evidence_level ? h("div", { class: "tiny muted" }, levelLabel(x.evidence_level)) : null, x.rigour ? h("div", { title: x.rigour_notes || "" }, rigourDots(Number(x.rigour))) : null),
         h("td", null, trunc(x.sample, 120)), h("td", null, trunc(x.intervention_or_concept, 120)), h("td", null, trunc(x.main_findings, 240)),
         h("td", { class: "mono" }, h("span", { style: "color:var(--ok)" }, e.filter((q) => q.vstatus === "exact").length + "✓"), " ", h("span", { style: "color:var(--warn)" }, e.filter((q) => q.vstatus === "close").length + "≈"), " ", h("span", { style: "color:var(--bad)" }, e.filter((q) => q.vstatus === "none").length + "✗"))); }))))
       : empty(AIN("default") + " füllt die Tabelle nur aus Passagen der Studien, bewertet Evidenzniveau und methodische Güte und kopiert je Studie bis zu drei wörtliche Belegstellen. Jede Stelle wird automatisch mit der Quelle abgeglichen und mit Seite oder Abschnitt versehen; ein Klick auf eine Zeile öffnet sie zum Prüfen."));
-  return stageShell("extraktion", "Verknüpfe vollständige Metadaten und Volltexte, baue die Evidenztabelle mit überprüfbaren Belegstellen und bewerte jede Studie mit dem Instrument, das zu ihrem Design passt.", [prep, reusePanel(), exP, appraisalPanel(locked), askPanel()]);
+  return stageShell("extraktion", "Verknüpfe vollständige Metadaten und Volltexte, baue die Evidenztabelle mit überprüfbaren Belegstellen und bewerte jede Studie mit dem Instrument, das zu ihrem Design passt.", [prep, corePanel(locked), reusePanel(), exP, appraisalPanel(locked), askPanel()]);
 }
 function addFulltextModal(r) {
   let doc = null;
@@ -3611,8 +3833,10 @@ function addFulltextModal(r) {
 }
 function doExtract(all) { run("Datenextraktion", (ctx) => extractCore(ctx, all), { kind: "extract" }); }
 async function extractCore({ signal, update }, all) {
-  const p = S.project; const inc = included().filter((r) => all || !r.extraction);
-  if (!inc.length) { toast("Alle eingeschlossenen Studien sind bereits extrahiert."); return; }
+  const p = S.project; syncCore();
+  const inc = included().filter((r) => isCore(r) && (all || needsExtraction(r)));
+  const shortRecs = included().filter((r) => !isCore(r) && (!r.extraction || (all && r.extraction.short === true)));
+  if (!inc.length && !shortRecs.length) { toast("Alle eingeschlossenen Studien sind bereits extrahiert."); return; }
   const k = p.konzept || {};
   const query = [k.refined_question || p.question, (k.elements || []).map((e) => e.value).join(" "), (k.objectives || []).join(" "), "results findings outcome effect participants sample design method measure significant associated prevalence"].join(" ");
   const items = [];
@@ -3622,7 +3846,8 @@ async function extractCore({ signal, update }, all) {
     const passages = ft ? selectPassages(chunks, query, 12000, [/method|methode|design|participants|sample|stichprobe/i, /result|ergebnis|finding/i]) : chunks;
     items.push({ r, chunks, passages, basis: ft ? (r.abstract ? "abstract and " : "") + passages.filter((c) => c.id !== "A").length + " retrieved full-text passages" : r.abstract ? "abstract only" : "title only", src: chunks.map((c) => c.text).join("\n") });
   }
-  let done = 0; update("0 von " + items.length + " Studien", 0.03);
+  const total = items.length + shortRecs.length;
+  let done = 0; update("0 von " + total + " Studien", 0.03);
   await pool(chunk(items, 3), 3, async (b) => {
     const res = arr(await ai(promptExtract(p, b), { task: "extract", json: true, signal, noCache: !!all }));
     for (const it of b) {
@@ -3635,9 +3860,23 @@ async function extractCore({ signal, update }, all) {
       });
       await saveRecord(r);
     }
-    done += b.length; update(done + " von " + items.length + " Studien", done / items.length);
+    done += b.length; update(done + " von " + total + " Studien", done / total);
   });
-  logEvent("Datenextraktion: " + inc.length + " Studien (" + modelInfo(modelFor(S.settings.fastTier)).name + ")");
+  /* supplementary sources: design, sample and main finding from the abstract; at most 1500 output tokens per batch of ten */
+  let nShort = 0;
+  await pool(chunk(shortRecs, 10), 2, async (b) => {
+    const res = arr(await ai(promptExtractShort(p, b), { task: "extract_short", json: true, signal, maxOut: 1500, noCache: !!all }));
+    for (const r of b) {
+      const x = res.find((y) => str(y.key).trim() === r.key); if (!x) continue;
+      const lvl = str(x.evidence_level).trim();
+      r.extraction = { short: true, design: str(x.design), evidence_level: EVIDENCE_LEVELS.some((l) => l[0] === lvl) ? lvl : "other", rigour: null, rigour_notes: "", setting: "", sample: str(x.sample), population_detail: "", intervention_or_concept: "", comparator: "", outcomes_measures: "", main_findings: str(x.main_findings), limitations: "", relevance_de: "", basis: r.abstract ? "abstract only" : "title only", at: nowISO() };
+      r.evidence = []; nShort++;
+      await saveRecord(r);
+    }
+    done += b.length; update(done + " von " + total + " Studien", done / total);
+  });
+  if (coreLimited(p)) { const sw = coreProposal(); p.coreSwap = sw && sw.sig !== p.coreSwapDismissed ? sw : null; saveProjectSoon(); }
+  logEvent("Datenextraktion: " + inc.length + " Kernquellen vollständig" + (nShort ? ", " + nShort + " Ergänzungsquellen als Kurzextraktion" : "") + " (" + modelInfo(modelFor(S.settings.fastTier)).name + ")");
 }
 /* ================= Stage: Evidenzregister ================= */
 function stageEvidenz() {
@@ -3686,6 +3925,7 @@ function applyOutline(newOutline) {
     return { id: match ? match.id : "s_" + uid(), heading: str(o.heading), level: Number(o.level) === 2 ? 2 : 1, purpose_de: str(o.purpose_de), fn: str(o.function), target_words: Math.max(50, Math.round(Number(o.target_words) || 300)), keys: arr(o.keys).map((k) => str(k).trim()).filter((k) => /^R\d+$/.test(k)) };
   });
 }
+function synthesisPrompt(p, inc, extra) { return fitPrompt((lv) => promptSynthesis(p, inc, Object.assign({}, extra, { level: lv })), "Synthese"); }
 function doSynthesis() { run("Synthese, Argumentationsplan und Gliederung", synthesisCore, { kind: "synthesis", deps: ["included"] }); }
 async function synthesisCore({ signal, update }) {
     const p = S.project; const inc = included().filter((r) => r.extraction);
@@ -3693,8 +3933,8 @@ async function synthesisCore({ signal, update }) {
     if (!ma.structure && (ma.items || []).some((m) => (m.headings || []).length)) { await structureCore({ signal, update }); ma = p.modelArticles; }
     const structure = ma.structure ? [ma.structure.map((s) => (s.level === 2 ? "  - " : "- ") + s.heading + " (share " + Math.round((s.share || 0) * 100) + "%)" + (s.notes ? ": " + s.notes : "")).join("\n"), ma.argument ? "Typical line of argument (German): " + ma.argument : "", ma.visuals ? "Typical tables and figures (German): " + ma.visuals : ""].filter(Boolean).join("\n") : "";
     update(AIN() + " verdichtet " + inc.length + " Studien. Das dauert meist ein bis drei Minuten.");
-    let prompt = promptSynthesis(p, inc, { searchFacts: processFacts(p), structure });
-    if (byteLen(prompt) > 230000) prompt = promptSynthesis(p, inc.map((r) => Object.assign({}, r, { abstract: "" })), { searchFacts: processFacts(p), structure });
+    syncCore();
+    const prompt = synthesisPrompt(p, inc, { searchFacts: processFacts(p), structure });
     const r = await ai(prompt, { task: "synthesis", json: true, signal });
     p.synthesis = { themes: arr(r.themes).map((t) => ({ title: str(t.title), summary: str(t.summary), keys: arr(t.keys).map(str) })), contradictions: arr(r.contradictions).map((t) => ({ text: str(t.text), keys: arr(t.keys).map(str) })), gaps: arr(r.gaps).map((t) => ({ text: str(t.text), keys: arr(t.keys).map(str) })), research_gap_statement: str(r.research_gap_statement), journals: arr(r.journals).map((j) => ({ name: str(j.name), why_de: str(j.why_de) })), notes_de: str(r.notes_de), at: nowISO() };
     const kk = (x) => arr(x).map((k) => str(k).trim()).filter((k) => /^R\d+$/.test(k)); const ra = r.argument && typeof r.argument === "object" ? r.argument : null;
@@ -3913,9 +4153,9 @@ function addVisual(gen) {
 }
 function doVisuals() {
   run("Konzeptionelle Tabellen vorschlagen", async ({ signal, update }) => {
-    const p = S.project; const inc = included().filter((r) => r.extraction);
+    const p = S.project; const inc0 = included().filter((r) => r.extraction); const inc = AGGREGATE_TYPES.has(p.type) ? exampleStudies(p, inc0) : inc0.filter(isCore);
     update(AIN() + " prüft, welche Inhalte eine Tabelle besser trägt als Fließtext …");
-    const r = await ai(promptVisuals(p, inc), { task: "visuals", json: true, signal });
+    const r = await ai(fitPrompt((lv) => promptVisuals(p, inc, lv), "Tabellenvorschläge"), { task: "visuals", json: true, signal });
     const tabs = arr(r.tables).map((t) => ({ id: "v_" + uid(), kind: "table", gen: "custom", title: str(t.title), placement: (matchSection(str(t.placement), "") || {}).heading || "", cols: arr(t.columns).map(str).slice(0, 6), rows: arr(t.rows).map((row) => arr(row).map(str)).slice(0, 12), note: str(t.note), rationale: str(t.rationale_de), checked: false, at: nowISO() })).filter((t) => t.cols.length >= 2 && t.rows.length);
     if (!tabs.length) { toast("Für dieses Manuskript schlägt " + AIN() + " keine zusätzliche Tabelle vor."); return; }
     p.visuals = [...(p.visuals || []), ...tabs.slice(0, 2)];
@@ -4005,7 +4245,8 @@ function stageManuskript() {
       ws.over.length ? btn("Wortzahl prüfen und verdichten (" + ws.over.length + ")", doCondenseAll, { size: "sm", run: true, disabled: locked, title: "Verdichtet Abschnitte über ihrer Obergrenze, ohne Aussagen oder Zitationen zu verlieren" }) : null,
       p.type === "ch_methods" ? btn(O.length ? "Gliederung neu vorschlagen" : "Gliederung vorschlagen", doMethodsOutline, { size: "sm", icon: "spark", run: true, disabled: locked }) : null,
       btn("Alle leeren Abschnitte schreiben", doWriteAll, { kind: "primary", icon: "spark", run: true, disabled: locked || !O.some(secIsEmpty) })),
-    h("div", { class: "row small" }, chip(written + " von " + OW.length + " Abschnitten"), chip(ws.total + " von " + targetWords(p) + " Wörtern" + (fixedOutlineOf(p) ? " in Kapitel 1 und 2" : ""), ws.total > ws.limit ? "bad" : written === OW.length && OW.length ? "ok" : "", { title: "Verbindliche Vorgabe " + targetWords(p) + " Wörter, Obergrenze " + ws.limit }), unknown.length ? chip(unknown.length + " unbekannte Keys", "bad") : chip("alle Zitationen in der Bibliothek", "ok"), missing ? chip(missing + "× Beleg oder Angabe fehlt", "warn") : null),
+    h("div", { class: "row small" }, chip(written + " von " + OW.length + " Abschnitten"), chip(ws.total + " von " + targetWords(p) + " Wörtern" + (fixedOutlineOf(p) ? " in Kapitel 1 und 2" : ""), ws.total > ws.limit ? "bad" : written === OW.length && OW.length ? "ok" : "", { title: "Verbindliche Vorgabe " + targetWords(p) + " Wörter, Obergrenze " + ws.limit }), unknown.length ? chip(unknown.length + " unbekannte Keys", "bad") : chip("alle Zitationen in der Bibliothek", "ok"), missing ? chip(missing + "× Beleg oder Angabe fehlt", "warn") : null, refCounterChip(p)),
+    refOverNote(p),
     h("details", { class: "adv", style: "margin-top:10px" }, h("summary", null, "Erweitert: Arbeitsablauf im Text"),
       h("div", { class: "stack-s", style: "margin-top:10px" }, h("label", { class: "check small" }, h("input", { type: "checkbox", checked: !!p.describeWorkflow, onchange: (e) => { p.describeWorkflow = e.target.checked; saveProjectSoon(); } }), "KI-Unterstützung und Arbeitsablauf der App im Methodenteil beschreiben und im Gutachten bewerten"),
         h("div", { class: "hint", style: "max-width:76ch" }, "Ausgeschaltet beschreibt der Text Suche, Screening und Extraktion neutral, nennt keine KI und wertet die Zahl der Datenbanken nicht als Limitation; das Gutachten greift diese Punkte nicht auf. Wer gescreent und extrahiert hat, ergänzt du selbst. Den Vorschlag für die KI-Offenlegung findest du weiterhin im Export."))),
@@ -4137,7 +4378,8 @@ async function reviseCore(sec, instruction, signal, update, note, opts = {}) {
   const items = opts.items || null; const mode = items ? "review" : "manual";
   const before = s.text; const wBefore = words(before); const budget = revisionBudget(sec, wBefore, mode);
   const srcKeys = new Set([...keysInText(before), ...(sec.keys || []), ...(opts.extraKeys || [])]);
-  const srcs = sourcesBlock([...srcKeys].map(recByKey).filter(Boolean), { abstractChars: 1400 });
+  const srcRecs = [...srcKeys].map(recByKey).filter(Boolean); const suppRecs = srcRecs.filter((r) => !isCore(r));
+  const srcs = [sourcesBlock(srcRecs.filter(isCore), { abstractChars: 1400 }), suppRecs.length ? "SUPPLEMENTARY SOURCES (cite only for what the one-line summary supports):\n" + suppRecs.map(compactRecordLine).join("\n") : ""].filter(Boolean).join("\n\n");
   const nb = neighbourContext(sec);
   S.editMode.delete(sec.id); S.streaming = sec.id; render();
   const rep = { id: "rv_" + uid(), at: nowISO(), sid: sec.id, heading: sec.heading, mode, wordsBefore: wBefore, budget, passes: [], repaired: false, itemIds: (items || []).map((x) => x.item.id), status: "committed" };
@@ -4307,7 +4549,7 @@ function buildLedger() {
   const p = S.project; const old = new Map((((p.ledger || {}).findings) || []).map((f) => [f.id, f])); const F = [];
   const keep = (id) => { const o = old.get(id) || {}; return { type: o.type || "", theme: o.theme || "", conflicts: o.conflicts || [], qualification: o.qualification || "", human: o.human || null, note: o.note || "" }; };
   for (const r of included()) {
-    const x = r.extraction; if (!x) continue;
+    const x = r.extraction; if (!x || !fullExtracted(r)) continue;
     const basisRec = r.fulltext ? "Volltext" : r.abstract ? "Abstract" : "nur Titel";
     for (const e of r.evidence || []) {
       if (!e.quote) continue; const id = "F" + hashStr(r.key + "|" + normForMatch(e.quote));
@@ -5085,7 +5327,7 @@ function viewMemory() {
 }
 /* reuse of extraction and appraisal from another project, with provenance and a mandatory applicability check */
 async function findReuse() {
-  const p = S.project; const need = included().filter((r) => !r.extraction); if (!need.length) { S.reuse = { at: nowISO(), list: [] }; render(); return; }
+  const p = S.project; const need = included().filter(needsExtraction); if (!need.length) { S.reuse = { at: nowISO(), list: [] }; render(); return; }
   const want = new Map(need.map((r) => [pubId(r), r])); const list = [];
   for (const pr of S.projects) {
     if (pr.id === p.id) continue; let recs = [];
@@ -5104,7 +5346,7 @@ async function applyReuse(x) {
   S.reuse.list = S.reuse.list.filter((y) => y !== x); render();
 }
 function reusePanel() {
-  const inc = included(); const pending = inc.filter((r) => r.reuse && !r.reuse.checked); const need = inc.filter((r) => !r.extraction);
+  const inc = included(); const pending = inc.filter((r) => r.reuse && !r.reuse.checked); const need = inc.filter(needsExtraction);
   if (!pending.length && (!need.length || S.projects.length < 2)) return null;
   const R = S.reuse;
   return panel("Aus früheren Projekten übernehmen", need.length && S.projects.length > 1 ? btn("Früher extrahierte Studien suchen", findReuse, { size: "sm", icon: "search", disabled: !!S.busy }) : null,
@@ -5297,12 +5539,12 @@ function glossaryBlock(p) { const G = (p.glossary || []).filter((g) => g.term); 
 /* ================= Module F: section-specific evidence packets and compact manuscript state ================= */
 function compactRecordLine(r) { const x = r.extraction || {}; return "[" + r.key + "] " + citeLabel(r) + " (" + (r.year || "n.d.") + ")" + (x.design ? " · " + trunc(x.design, 40) : "") + (x.sample ? " · " + trunc(x.sample, 50) : "") + (x.main_findings ? " · " + trunc(x.main_findings, 150) : ""); }
 function sectionEvidence(sec) {
-  const p = S.project; const inc = included(); const pri = new Set(sec.keys || []);
+  const p = S.project; const inc = included(); const pri = new Set(sec.keys || []); const coreInc = inc.filter(isCore);
   const q = [sec.heading, sec.purpose_de, sec.fn || ""].join(" ");
-  const docs = inc.map((r, i) => ({ id: r.key, order: i, text: [r.title, r.extraction && r.extraction.main_findings, r.extraction && r.extraction.intervention_or_concept, r.extraction && r.extraction.outcomes_measures, trunc(r.abstract || "", 1500)].filter(Boolean).join(" ") }));
+  const docs = coreInc.map((r, i) => ({ id: r.key, order: i, text: [r.title, r.extraction && r.extraction.main_findings, r.extraction && r.extraction.intervention_or_concept, r.extraction && r.extraction.outcomes_measures, trunc(r.abstract || "", 1500)].filter(Boolean).join(" ") }));
   const ranked = bm25Rank(docs, q, docs.length).filter((x) => x.s > 0).map((x) => recByKey(x.c.id)).filter((r) => r && !pri.has(r.key));
   const K = Math.max(8, pri.size + 6);
-  const top = [...inc.filter((r) => pri.has(r.key)), ...ranked].slice(0, K); const topSet = new Set(top.map((r) => r.key));
+  const top = [...coreInc.filter((r) => pri.has(r.key)), ...ranked].slice(0, K); const topSet = new Set(top.map((r) => r.key));
   const rest = inc.filter((r) => !topSet.has(r.key));
   const L = (((p.ledger || {}).findings) || []).filter((f) => topSet.has(f.key) && f.human !== "rejected");
   const ledgerTxt = L.length ? "VERIFIED EVIDENCE FINDINGS FOR THIS SECTION (verbatim passages found in the source text; paraphrases are marked):\n" + L.slice(0, 40).map((f) => "- [" + f.key + "] " + (f.kind === "quote" ? (f.verified ? "verified quote" : "quote NOT found in source") + (f.location ? " (" + f.location + ")" : "") + ": \"" + trunc(f.quote, 260) + "\"" : "paraphrase: " + trunc(f.claim, 220)) + (f.qualification ? " | limits: " + f.qualification : "") + ((f.conflicts || []).length ? " | conflicts with: " + f.conflicts.map((c) => (L.find((y) => y.id === c) || (((p.ledger || {}).findings) || []).find((y) => y.id === c) || {}).key || c).join(", ") : "")).join("\n") : "";
@@ -5421,7 +5663,7 @@ function promptAppraise(p, items) {
 function doAppraise(all, keys) { run("Methodische Bewertung", (ctx) => appraiseCore(ctx, all, keys), { kind: "appraise" }); }
 async function appraiseCore({ signal, update }, all, keys) {
   const p = S.project;
-  const inc = included().filter((r) => r.extraction && (keys ? keys.includes(r.key) : all || !r.appraisal) && (r.appraisalTool || toolFor(r)));
+  const inc = included().filter((r) => fullExtracted(r) && (keys ? keys.includes(r.key) : all || !r.appraisal) && (r.appraisalTool || toolFor(r)));
   if (!inc.length) { toast("Keine Studien mit passendem Instrument zu bewerten."); return; }
   const items = [];
   for (const r of inc) {
@@ -5461,7 +5703,7 @@ function appraisalModal(r) {
   modal("Methodische Bewertung · " + r.key, body, (close) => [btn("Neu bewerten", () => { close(); doAppraise(true, [r.key]); }, { size: "sm", run: true, icon: "spark" }), a ? btn(a.approved ? "Bestätigung zurücknehmen" : "Bewertung bestätigen", () => { a.approved = !a.approved; a.approvedAt = nowISO(); saveRecord(r).catch(() => {}); logEvent("Bewertung " + r.key + (a.approved ? " bestätigt" : " Bestätigung zurückgenommen")); close(); render(); }, { kind: "primary", icon: "check" }) : null, btn("Schließen", () => { close(); render(); }, { kind: "ghost" })]);
 }
 function appraisalPanel(locked) {
-  const p = S.project; const inc = included().filter((r) => r.extraction); const ctx = buildRefCtx(S.records);
+  const p = S.project; const inc = included().filter(fullExtracted); const ctx = buildRefCtx(S.records);
   const todo = inc.filter((r) => !r.appraisal && (r.appraisalTool || toolFor(r)));
   const est = estimateJob("appraise", Math.ceil(Math.max(1, todo.length) / 3), 26000);
   return panel("Methodische Bewertung", h("div", { class: "btn-row" }, btn(todo.length ? "Studien bewerten (" + todo.length + ")" : "Alle neu bewerten", () => doAppraise(!todo.length), { kind: todo.length && modeOf(p).appraisal ? "primary" : "", icon: "spark", run: true, disabled: locked || !inc.length, title: estLabel(est) })),
@@ -5582,7 +5824,7 @@ function reviewerIntro(p, role, mode) {
 }
 /* option "Ganzes Manuskript in einem Aufruf" (behaviour of version 2.4, with the compact output of 2.5) */
 function promptReviewer(p, role, mode) {
-  return [reviewerIntro(p, role, mode), reviewScopeClause(p, mode),
+  return [reviewerIntro(p, role, mode), reviewScopeClause(p, mode), reviewExtraGlobal(p, role, mode),
     "Each issue must name the affected section with its exact heading, quote the affected passage verbatim where one exists, give the scientific or editorial rationale, and a concrete revision that does not lengthen the manuscript (name what can be cut where new content is indispensable). Where a reporting criterion or evidence standard applies, name it in \"criterion\". No generic feedback. " + REVIEW_SEVERITY_RULE + " At most 10 issues, most consequential first. Write in German.",
     REVIEW_OUTPUT_RULES,
     'Reply with only JSON: {"verdict_de": string (max 80 words), "recommendation": "accept"|"minor revision"|"major revision"|"reject", "issues": [{"severity": "critical"|"major"|"minor"|"optional", "clear": boolean, "section": string, "quote": string, "issue_de": string, "rationale_de": string, "suggestion_de": string, "criterion": string}]}',
@@ -5652,13 +5894,20 @@ function reviewMap(p) {
   }
   return L.join("\n\n");
 }
-/* extension point for structure and reference checks of the global pass (parts 2 and 4) */
-function reviewExtraGlobal(p, role) { return ""; }
+/* extension point for structure and reference checks of the global pass; the reference limit is checked by one role only
+   (C, otherwise the comprehensive reviewer X, otherwise the first role of the mode) */
+function reviewExtraGlobal(p, role, mode) {
+  const roles = (REVIEW_MODES[mode] || REVIEW_MODES.single).roles; const owner = roles.includes("C") ? "C" : roles.includes("X") ? "X" : roles[0];
+  const out = [];
+  const n = allCitedKeys().size; const t = refTargetOf(p);
+  if (role === owner && t.n && n > t.n) out.push("REFERENCE LIMIT CHECK: The manuscript cites " + n + " distinct sources; " + (t.src === "guidelines" ? "the author guidelines allow at most " + t.n + " references" : "the guide value for this article type is " + t.n + " references") + ". Report this as one issue for the section \"allgemein\" (severity " + (t.src === "guidelines" ? "\"major\"" : "\"minor\"") + ") and name where citations that support the same statement can be consolidated or secondary citations dropped.");
+  return out.join("\n\n");
+}
 function promptReviewGlobal(p, role, mode) {
   const map = reviewMap(p); const keys = keysInText(map);
   return [reviewerIntro(p, role, mode),
     "REVIEW SCOPE: MANUSCRIPT MAP. Separate calls review every section in detail. You assess the manuscript as a whole from the map below: title, abstract, all headings with role, function and length, the opening and the concluding section in full, and the first and last paragraph of every other section. Raise only macro issues: the line of argument across sections, whether the opening states a question and an aim that the conclusion answers, the fit of structure and proportions with the article type, missing or redundant sections, and the fit with the target journal. Do not raise local wording issues.",
-    journalBlock(p), reviewExtraGlobal(p, role),
+    journalBlock(p), reviewExtraGlobal(p, role, mode),
     "MANUSCRIPT MAP:\n<<<\n" + map + "\n>>>",
     keys.size ? "SOURCE LEGEND (keys cited in the map):\n" + legendFor(keys) : "",
     "Each issue must name the affected section with its exact heading (\"allgemein\" for the manuscript as a whole), quote the affected passage verbatim where one exists, give the rationale and a concrete revision that does not lengthen the manuscript. " + REVIEW_SEVERITY_RULE + " At most 6 issues, most consequential first. \"verdict_de\" at most 80 words. Write in German.",
@@ -6351,6 +6600,7 @@ async function screenCore({ signal, update }, all) {
     done += b.length; update("Abstracts: " + done + " von " + todo.length + " geprüft", base + (1 - base) * done / todo.length);
   });
   logEvent("Abstract-Screening durch " + modelInfo(modelFor(S.settings.fastTier)).name + ": " + todo.length + " Datensätze");
+  if (syncCore()) { const inc = included(); logEvent("Kernquellen ausgewählt: " + inc.filter(isCore).length + " von höchstens " + maxCoreOf(S.project) + ", " + inc.filter((r) => !isCore(r)).length + " Ergänzungsquellen"); }
 }
 async function verifyByIdOnly(r, signal) {
   if (r.pmid) { const [m] = await pubmedMeta([r.pmid], { signal }); if (m && titleSim(m.title, r.title) >= 0.5) return { rec: m, level: "pubmed" }; }
@@ -6515,6 +6765,17 @@ function diagnosticsPanel() {
       h("p", { class: "tiny muted" }, "Die Kopie enthält Aufgabe, Modell, Fehlercode, Meldung des Anbieters, Dauer, Token-Obergrenze, Zeitpunkt und ob die Seite verborgen war. Sie enthält weder API-Schlüssel noch Manuskripttext."))
       : h("p", { class: "small muted" }, "Bisher ist kein Aufruf eines Sprachmodells fehlgeschlagen."));
 }
+function coreDefaultsPanel() {
+  const st = S.settings; const cd = st.coreDefaults || {};
+  const set = (t, k) => (v) => { const n = Math.max(0, Math.round(Number(v) || 0)); const o = Object.assign({}, (st.coreDefaults || {})[t]); if (n) o[k] = n; else delete o[k]; st.coreDefaults = Object.assign({}, st.coreDefaults, { [t]: o }); saveSettingsSoon(300); };
+  const types = Object.keys(CORE_DEFAULTS).filter((t) => TYPES[t]);
+  return panel("Quellenumfang je Artikeltyp", null, h("div", { class: "stack" },
+    h("p", { class: "small muted", style: "max-width:76ch" }, "Höchstzahl der Kernquellen und Richtwert für die Literaturangaben. Ein Wert im Projekt (Konzept) und eine Grenze in den Autorenrichtlinien gehen vor. Bei Scoping Review, Metaforschung und systematischem Review bleibt der Einschluss unbegrenzt; der erste Wert begrenzt dort die Beispielstudien der Synthese."),
+    h("div", { class: "tbl-wrap" }, h("table", { class: "tbl", style: "min-width:520px" }, h("thead", null, h("tr", null, h("th", null, "Artikeltyp"), h("th", null, "Kernquellen"), h("th", null, "Literaturangaben"))),
+      h("tbody", null, types.map((t) => h("tr", null, h("td", null, TYPES[t].de),
+        h("td", null, inp((cd[t] || {}).maxCore || "", set(t, "maxCore"), { id: "cd-max-" + t, type: "number", min: 1, placeholder: String(TYPES[t].maxCore || "") })),
+        h("td", null, inp((cd[t] || {}).refTarget || "", set(t, "refTarget"), { id: "cd-ref-" + t, type: "number", min: 1, placeholder: TYPES[t].refTarget ? String(TYPES[t].refTarget) : "nach Zeitschrift" })))))))));
+}
 function writingPanel() {
   const st = S.settings; const save = () => saveSettingsSoon(300); const cp = clarityParams();
   const info = h("div", { class: "hint", id: "cl-info" });
@@ -6594,6 +6855,7 @@ function viewSettings() {
         h("div", { class: "stack", style: "margin-top:12px" }, customModelsEditor(), hrSep(),
           field("Claude-Workspace-ID (meist nicht nötig)", inp(st.anthropicWorkspace, (v) => { st.anthropicWorkspace = v.trim(); save(); }, { id: "set-ws", placeholder: "wrkspc_…" }), "Nur eintragen, wenn dein Claude-Schlüssel beim Erstellen keinem Workspace zugeordnet wurde. Die ID steht in der Claude Console unter Settings › Workspaces in der Spalte ID."))))),
     writingPanel(),
+    coreDefaultsPanel(),
     tasksPanel(),
     diagnosticsPanel(),
     panel("Stilregeln für alle Texte", btn("Standard wiederherstellen", () => { st.styleRules = DEFAULT_RULES; save(); render(); }, { size: "sm", kind: "ghost" }),
@@ -6656,7 +6918,7 @@ function stageGaps(s) {
     }
     case "extraktion": {
       if (!inc.length) return "Keine eingeschlossenen Studien.";
-      const n = inc.filter((r) => !r.extraction).length;
+      const n = inc.filter(needsExtraction).length;
       if (n) return n + " Studien sind noch nicht extrahiert.";
       const ru = inc.filter((r) => r.reuse && !r.reuse.checked).length;
       return ru ? ru + " aus anderen Projekten übernommene Extraktionen sind noch nicht auf Anwendbarkeit geprüft." : null;
@@ -6698,8 +6960,8 @@ function autoStep(s) {
     }
     case "extraktion": {
       if (inc.some((r) => (!r.prepAt && (!isVerified(r) || (r.pmcid && !r.fulltext))) || (S.settings.contactEmail && r.doi && !r.fulltext && !(r.oa && r.oa.checked)))) return { title: "Metadaten prüfen und Volltexte holen", text: "Die App verifiziert die Angaben über PubMed oder Crossref und lädt frei verfügbare Volltexte aus Europe PMC und über Unpaywall.", exec: prepareCore };
-      if (inc.some((r) => !r.extraction)) return { title: "Daten extrahieren", text: AIN("default") + " füllt die Evidenztabelle und kopiert wörtliche Belegstellen, die automatisch mit der Quelle abgeglichen werden.", exec: (ctx) => extractCore(ctx, false) };
-      if (modeOf(p).appraisal && inc.some((r) => r.extraction && !r.appraisal && (r.appraisalTool || toolFor(r)))) { const n = inc.filter((r) => r.extraction && !r.appraisal && (r.appraisalTool || toolFor(r))).length; return { title: "Studien methodisch bewerten", text: AIN("default") + " schlägt für " + n + " Studien eine Bewertung mit dem zum Design passenden Instrument vor (z. B. RoB 2, ROBINS-I, JBI, CASP), mit Begründung und Belegstelle. Du bestätigst oder korrigierst sie.", exec: (ctx) => appraiseCore(ctx, false), est: estimateJob("appraise", Math.ceil(n / 3), 26000) }; }
+      if (inc.some(needsExtraction)) return { title: "Daten extrahieren", text: AIN("default") + " füllt die Evidenztabelle und kopiert wörtliche Belegstellen, die automatisch mit der Quelle abgeglichen werden.", exec: (ctx) => extractCore(ctx, false) };
+      if (modeOf(p).appraisal && inc.some((r) => fullExtracted(r) && !r.appraisal && (r.appraisalTool || toolFor(r)))) { const n = inc.filter((r) => fullExtracted(r) && !r.appraisal && (r.appraisalTool || toolFor(r))).length; return { title: "Studien methodisch bewerten", text: AIN("default") + " schlägt für " + n + " Studien eine Bewertung mit dem zum Design passenden Instrument vor (z. B. RoB 2, ROBINS-I, JBI, CASP), mit Begründung und Belegstelle. Du bestätigst oder korrigierst sie.", exec: (ctx) => appraiseCore(ctx, false), est: estimateJob("appraise", Math.ceil(n / 3), 26000) }; }
       return null;
     }
     case "evidenz":
@@ -6778,6 +7040,9 @@ function migrateProject(p) {
   if (!TYPES[p.type]) p.type = "narrative";
   if (!p.mode) p.mode = "academic";
   if (!Array.isArray(p.glossary)) p.glossary = [];
+  /* v2.5: projects of earlier versions keep all included sources as core sources until the limit is activated */
+  if (p.coreActive == null) p.coreActive = false;
+  if (p.coreSwap === undefined) p.coreSwap = null;
   if ((p.schemaVersion || 0) < 3) {
     /* v2.3 inserts the stage "Evidenzregister" between extraction and argumentation; projects that were already past it keep their approvals. */
     if (p.type !== "ch_methods" && ["synthese", "manuskript", "pruefung"].some((st) => p.stages[st] === "approved") && !p.stages.evidenz) { p.stages.evidenz = "approved"; p.migratedLedger = true; }

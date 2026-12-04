@@ -11,7 +11,7 @@ function kindOf(prompt) {
     [/TASK: Condense this section/, "condense"], [/Expand it to about/, "expand"], [/TASK: Write the section/, "write"],
     [/You are Reviewer ([ABCX]) \(/, "reviewer"], [/You are the handling editor/, "editor"], [/Fact-check each CLAIM/, "claims"], [/Classify each SENTENCE/, "classify"],
     [/Audit the novelty of the planned manuscript/, "novelty"], [/Produce an analytic synthesis, an argument plan/, "synthesis"], [/preliminary GRADE assessment/, "grade"],
-    [/Give a preliminary appraisal of each study/, "appraise"], [/Structure the evidence findings below/, "ledger"], [/Extract study data for an evidence table/, "extract"],
+    [/Give a preliminary appraisal of each study/, "appraise"], [/Structure the evidence findings below/, "ledger"], [/Extract study data for an evidence table/, "extract"], [/TASK: Short extraction of supplementary sources/, "extract_short"],
     [/Screen each record by title and abstract/, "screen"], [/Pre-screen by TITLE only/, "titlescreen"], [/Design a transparent, reproducible literature search/, "strategy"],
     [/The search is too (broad|narrow)/, "calibrate"], [/Sharpen the research question/, "konzept"], [/Condense this abstract/, "abscondense"], [/title_suggestions/, "abstract"], [/Extract the formal requirements for a manuscript/, "journal"],
     [/Check the manuscript against the/, "reporting"], [/Antworte nur mit dem Wort OK/, "ping"], [/Answer the QUESTION using only the PASSAGES/, "ask"],
@@ -64,6 +64,10 @@ function makeResponder(state) {
           const ev = i === 3 ? [{ claim: "x", quote: "This passage does not appear in the source text at all.", passage: "A" }] : [{ claim: "Kernbefund", quote: (ss[0] || "").replace(/\.$/, ""), passage: "A" }, { claim: "Zweiter Befund", quote: (ss[1] || "").replace(/\.$/, ""), passage: "A" }];
           return { key, design: des, evidence_level: lvl, rigour: 3, rigour_notes: "Test", setting: "community", sample: "N = " + (50 + i * 10) + " adults", population_detail: "adults with intellectual disability", intervention_or_concept: "dementia risk prediction", comparator: "none", outcomes_measures: "cognitive decline", main_findings: ss[0] || "", limitations: "small sample", relevance_de: "zentral", evidence: ev };
         }));
+      }
+      case "extract_short": {
+        const blocks = prompt.split("=== [").slice(1);
+        return JSON.stringify(blocks.map((b) => { const key = b.match(/^(R\d+)\]/)[1]; const ab = (b.match(/Abstract: ([^\n]+)/) || [])[1] || ""; return { key, design: "cohort study", evidence_level: "cohort", sample: "N = 40 adults", main_findings: (firstSentences(ab)[1] || firstSentences(ab)[0] || "not reported").replace(/\.$/, "") }; }));
       }
       case "appraise": {
         const blocks = prompt.split("=== [").slice(1);

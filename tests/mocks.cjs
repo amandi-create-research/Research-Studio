@@ -123,10 +123,20 @@ function makeResponder(state) {
         return JSON.stringify({ points: Array.from({ length: n }, (x, i) => ({ n: i + 1, status: firstPartial && i === 0 ? "partial" : "resolved", note_de: "geprüft" })), content_lost: [], new_redundancy: [], language_problems: [], citation_problems: [], summary_de: "Prüfung abgeschlossen." });
       }
       case "reviewer": {
-        const heads = [...((prompt.split("MANUSCRIPT:\n<<<\n")[1] || "").matchAll(/^## (.+)$/gm))].map((m) => m[1].trim());
+        const scope = /REVIEW SCOPE: ONE SECTION/.test(prompt) ? "section" : /REVIEW SCOPE: MANUSCRIPT MAP/.test(prompt) ? "global" : "whole";
+        const plain = (t) => String(t || "").replace(/\s*\[n?@[^\]]*\]/g, "").split(/\s+/).filter(Boolean);
+        if (scope === "section") {
+          /* section pass: only reviewers A and X find something, and only in the first section; its quote overlaps the first point of the global pass */
+          const text = (prompt.match(/SECTION TEXT:\n<<<\n([\s\S]*?)\n>>>/) || [])[1] || "";
+          if (/This is the first section of the manuscript\./.test(prompt) && (role === "A" || role === "X")) return JSON.stringify({ issues: [{ severity: "minor", clear: true, quote: plain(text).slice(0, 8).join(" "), issue_de: "Kausale Formulierung gleich zu Beginn des Abschnitts.", rationale_de: "Abschnittsbefund " + role, suggestion_de: "Assoziativ formulieren.", criterion: "" }] });
+          return JSON.stringify({ issues: [] });
+        }
+        const body = scope === "global" ? (prompt.split("MANUSCRIPT MAP:\n<<<\n")[1] || "") : (prompt.split("MANUSCRIPT:\n<<<\n")[1] || "");
+        const heads = scope === "global" ? [...body.matchAll(/^#{2,3} (.+?) \[role: /gm)].map((m) => m[1].trim()) : [...body.matchAll(/^## (.+)$/gm)].map((m) => m[1].trim());
+        const firstText = scope === "global" ? (body.split(/^#{2,3} .+? \[role: [^\n]*\n/m)[1] || "").split("\n\n")[0] : "";
         const h0 = heads[0] || "Introduction", h1 = heads[1] || h0, h2 = heads[2] || h1;
         const I = { X: [["major", true, h0, "These und Beitrag gegenüber früheren Arbeiten schärfen."], ["minor", true, h1, "Redundanz zwischen zwei Absätzen."], ["minor", false, h2, "Gegenposition zu knapp."]], A: [["major", true, h0, "Kausale Formulierung trotz Beobachtungsdaten."], ["minor", true, h1, "Methodische Transparenz der Literaturauswahl fehlt."]], B: [["major", true, h0, "Beitrag gegenüber früheren Arbeiten zu wenig abgegrenzt."], ["minor", false, h2, "Gegenposition zu knapp."]], C: [["minor", true, h1, "Redundanz zwischen zwei Absätzen."], ["optional", false, h2, "Ton glätten."]] }[role];
-        return JSON.stringify({ verdict_de: "Gutachten " + role, recommendation: "major revision", issues: I.map(([sv, cl, s, t]) => ({ severity: sv, clear: cl, section: s, quote: "", issue_de: t, rationale_de: "Begründung " + role, suggestion_de: "Konkreter Vorschlag " + role, criterion: role === "A" && sv === "minor" ? "PRISMA 2020 item 7" : "" })) });
+        return JSON.stringify({ verdict_de: "Gutachten " + role, recommendation: "major revision", issues: I.map(([sv, cl, s, t], i) => ({ severity: sv, clear: cl, section: s, quote: i === 0 && firstText ? plain(firstText).slice(0, 12).join(" ") : "", issue_de: t, rationale_de: "Begründung " + role, suggestion_de: "Konkreter Vorschlag " + role, criterion: role === "A" && sv === "minor" ? "PRISMA 2020 item 7" : "" })) });
       }
       case "editor": {
         const rows = [...prompt.matchAll(/^([ABC]\d+) \| ([ABC]) \| (\w+)[^|]*\| ([^|]+) \|/gm)].map((m) => ({ id: m[1], sec: m[4].trim() }));

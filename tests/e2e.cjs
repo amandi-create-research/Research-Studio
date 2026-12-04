@@ -1,4 +1,4 @@
-/* Research Studio v2.4 test suite. Runs the real application in Chromium. Language models and literature services are
+/* Research Studio v2.5 test suite. Runs the real application in Chromium. Language models and literature services are
    replaced by the MOCK layer in mocks.cjs, and PubMed by test fixtures injected into the page. All results are mock
    results: they verify the application's logic, safeguards and data flow, never the scientific quality of real model output.
    Run: cd tests && npm install && node e2e.cjs   (results in tests/out/) */
@@ -33,7 +33,17 @@ const respond = makeResponder(state);
       const cacheBlock = Array.isArray(content) ? content.find((b) => b.cache_control) : null;
       const reqKind = kindOf(prompt); const reqRole = (prompt.match(/You are Reviewer ([ABCX]) \(/) || [])[1] || "";
       const rec = { provider: "anthropic", model: body.model, max_tokens: body.max_tokens, effort: body.output_config && body.output_config.effort, thinking: body.thinking || null, cached: !!cacheBlock, len: prompt.length, kind: reqKind, role: reqRole, t0: Date.now() };
+      if (reqKind === "reviewer") { rec.scope = /REVIEW SCOPE: ONE SECTION/.test(prompt) ? "section" : /REVIEW SCOPE: MANUSCRIPT MAP/.test(prompt) ? "global" : "whole"; rec.sec = (prompt.match(/^SECTION UNDER REVIEW: (.+?) \[role:/m) || [])[1] || rec.scope; }
       state.requests.push(rec);
+      const evS = (o) => "event: " + o.type + "\ndata: " + JSON.stringify(o) + "\n\n";
+      const brokenStream = () => evS({ type: "message_start", message: { usage: { input_tokens: 1000, output_tokens: 1 } } }) + evS({ type: "error", error: { type: "api_error", message: "test: connection lost" } });
+      /* v2.5 scenarios: persistent break of one section call, one rate limit, page hidden during a call, reload mid-review */
+      if (reqKind === "reviewer" && state.holdReviewer) { await new Promise((r) => setTimeout(r, 6000)); return route.abort().catch(() => {}); }
+      if (reqKind === "reviewer" && state.reloadAfterReviewer) { state.revSeen = (state.revSeen || 0) + 1; if (state.revSeen === state.reloadAfterReviewer) { state.reloadAfterReviewer = 0; state.holdReviewer = true; setTimeout(() => page.reload().then(() => { state.holdReviewer = false; }).catch(() => {}), 700); await new Promise((r) => setTimeout(r, 6000)); return route.abort().catch(() => {}); } }
+      if (rec.scope === "section" && state.breakSection) { state.secSeen = (state.secSeen || 0) + 1; if (state.secSeen === state.breakSection) state.breakKey = reqRole + "|" + rec.sec; }
+      if (rec.scope === "section" && state.breakKey === reqRole + "|" + rec.sec) { rec.broken = true; state.calls.push({ kind: "reviewer", role: reqRole, broken: true, prompt }); return route.fulfill({ status: 200, contentType: "text/event-stream", body: brokenStream() }).catch(() => {}); }
+      if (rec.scope === "section" && state.rate429At) { state.secSeen429 = (state.secSeen429 || 0) + 1; if (state.secSeen429 === state.rate429At) { state.rate429At = 0; rec.status = 429; rec.t1 = Date.now(); state.t429 = rec.t1; state.req429 = rec; return route.fulfill({ status: 429, headers: { "retry-after": "0" }, contentType: "application/json", body: JSON.stringify({ error: { type: "rate_limit_error", message: "test: rate limited" } }) }).catch(() => {}); } }
+      if (rec.scope === "section" && state.hideAt) { state.secSeenHide = (state.secSeenHide || 0) + 1; if (state.secSeenHide === state.hideAt) { state.hideAt = 0; rec.hiddenBreak = true; await page.evaluate(() => { window.__vis = "hidden"; document.dispatchEvent(new Event("visibilitychange")); }); return route.fulfill({ status: 200, contentType: "text/event-stream", body: brokenStream() }).catch(() => {}); } }
       if (state.delayMs) { await new Promise((r) => setTimeout(r, state.delayMs)); }
       if (reqKind === "reviewer" && state.reviewerDelayMs) { await new Promise((r) => setTimeout(r, state.reviewerDelayMs)); }
       rec.t1 = Date.now();
@@ -66,6 +76,9 @@ const respond = makeResponder(state);
       window.pubmedRetrieve = async () => ({ count: __FIX.length, ids: __FIX.map((r) => r.pmid) });
       window.pubmedMeta = async (ids) => __FIX.filter((r) => ids.includes(r.pmid)).map((r) => JSON.parse(JSON.stringify(r)));
       S.settings.apiKey = "sk-ant-test-0123456789012345678901234567890123456789"; S.settings.contactEmail = "tests@example.org"; S.settings.budget = 15; saveSettingsSoon(0);
+      /* waits of the retry logic shortened for the tests (app: 5, 15, 30 s); automatic continuation only when a test triggers it */
+      BACKOFF.net = [50, 50, 50]; BACKOFF.rate = 50; AUTO.delayMs = 600000;
+      if (!window.__visPatched) { window.__visPatched = true; Object.defineProperty(document, "visibilityState", { configurable: true, get: () => window.__vis || "visible" }); }
     }, FIX);
   const boot = async () => { await page.goto(APP); await page.waitForFunction(() => typeof S !== "undefined" && C.ready && !S.loadingProjects); await installMocks(); };
   await boot();
@@ -131,7 +144,7 @@ const respond = makeResponder(state);
   const tq = state.requests.length; state.delayMs = 2500;
   const to = await page.evaluate(async () => { S.settings.idleTimeoutSec = 1; try { await ai("Answer the QUESTION using only the PASSAGES", { task: "ask" }); return "no error"; } catch (e) { return e.code; } finally { delete S.settings.idleTimeoutSec; } });
   state.delayMs = 0;
-  ok("A Fehlerbehandlung", "Zeitlimit: Anfrage ohne Antwort wird nach dem Limit abgebrochen, genau einmal wiederholt, dann klar gemeldet", to === "timeout" && state.requests.length - tq === 2, to + " · Versuche " + (state.requests.length - tq));
+  ok("A Fehlerbehandlung", "Zeitlimit: Anfrage ohne Antwort wird nach dem Limit abgebrochen, bis zu dreimal wiederholt (Wartezeiten 5, 15, 30 s; im Test verkürzt), dann klar gemeldet", to === "timeout" && state.requests.length - tq === 4, to + " · Versuche " + (state.requests.length - tq));
   const est = await page.evaluate(() => { const e = estimateJob("claims", 10, 14000); return e && e.cost; });
   ok("A Budget", "Kostenschätzung vor der Ausführung liefert einen Betrag aus Tokenschätzung und hinterlegtem Preis", est > 0 && est < 5, est);
   await page.evaluate(async (id) => { await deleteProject(id); }, pidA);
@@ -188,7 +201,9 @@ const respond = makeResponder(state);
   metrics.context = ctxCmp;
   ok("F Kontext", "Abschnittsbezogenes Evidenzpaket verkleinert den Schreibprompt bei 40 Studien deutlich (gemessen in Zeichen)", ctxCmp.b.v23 < ctxCmp.b.legacy * 0.6, JSON.stringify(ctxCmp));
   await page.evaluate(() => goStage("manuskript")); await clearToasts(); await page.evaluate(() => window.scrollTo(0, 0)); await shot("12-manuskript");
-  /* review, revision, claims */
+  /* review, revision, claims. These checks of version 2.4 run in the preserved option "Ganzes Manuskript in einem Aufruf";
+     the section-wise review (default since 2.5) is tested separately below. */
+  await page.evaluate(() => { S.settings.reviewScope = "whole"; });
   state.cutFirstReviewer = true;
   await page.evaluate(() => approveAndContinue("manuskript")); await idle();
   a = await drive("pruefung");
@@ -248,6 +263,67 @@ const respond = makeResponder(state);
   const sgCalls = state.calls.filter((c) => c.kind === "reviewer" || c.kind === "editor").slice(nSingle);
   ok("G Begutachtung", "Einzelgutachten (wie Version 2.2): ein umfassender Gutachter, Revisionsplan ohne zusätzliche Herausgeberanfrage; Standard im Modus Schnell", sg.mode === "single" && sg.roles.join() === "X" && sg.plan === 3 && sg.direct && sgCalls.length === 1 && /You are the only reviewer/.test(sgCalls[0].prompt) && sg.quick === "single", JSON.stringify(sg));
   await page.evaluate((j) => { S.review.panel = JSON.parse(j); return Store.save(P.part(S.project.id, "review"), S.review); }, keepPanel);
+
+  /* ===================== v2.5 Part 1: section-wise review that survives interruptions ===================== */
+  const revOf = (from) => state.requests.slice(from).filter((r) => r.kind === "reviewer");
+  const panelState = () => page.evaluate(() => { const P0 = S.review.panel; const roles = Object.keys(P0.reviewers).sort();
+    return { scope: P0.scope, parts: P0.partIds.length, roles, editor: !!P0.editor, plan: P0.editor ? P0.editor.plan.length : -1, notices: (P0.notices || []).map((n) => n.code), task: S.tasks.items[0].status, label: S.tasks.items[0].label,
+      st: Object.fromEntries(roles.map((r) => [r, P0.partIds.map((id) => (P0.reviewers[r].parts[id] || {}).status || "-").join(",")])),
+      issues: Object.fromEntries(roles.map((r) => [r, P0.reviewers[r].issues.map((x) => ({ id: x.id, sev: x.severity, sec: x.section, parts: (x.parts || []).length, q: x.quote }))])) }; });
+  await page.evaluate(() => { S.settings.reviewScope = "sections"; S.settings.reviewConcurrency = 2; S.stage = "pruefung"; render(); });
+  let r0v = state.requests.length;
+  await page.evaluate(() => { S.review.panel = null; doReviewPanel("scientific", "sections"); }); await page.waitForTimeout(200); await idle();
+  const sw = await panelState(); const swReq = revOf(r0v);
+  const nSecs = sw.parts - 1;
+  ok("G Abschnittsweise", "Abschnittsweise Begutachtung (Standard): je Gutachter ein Aufruf pro Abschnitt und ein Gesamtdurchgang, alle Teile gespeichert, danach Herausgeber", sw.scope === "sections" && nSecs >= 3 && swReq.filter((r) => r.scope === "section").length === 2 * nSecs && swReq.filter((r) => r.scope === "global").length === 2 && Object.values(sw.st).every((x) => x.split(",").every((y) => y === "done")) && sw.editor && sw.task === "completed", JSON.stringify({ parts: sw.parts, st: sw.st, task: sw.task }));
+  const secReq = swReq.filter((r) => r.scope === "section"), gloReq = swReq.filter((r) => r.scope === "global");
+  ok("G Abschnittsweise", "Kein Abschnittsaufruf fordert mehr als 5000 Tokens an, der Gesamtdurchgang höchstens 9500", secReq.length && gloReq.length && secReq.every((r) => r.max_tokens <= 5000 && r.effort === "low") && gloReq.every((r) => r.max_tokens <= 9500 && r.effort === "medium"), JSON.stringify({ sec: [...new Set(secReq.map((r) => r.max_tokens))], glo: [...new Set(gloReq.map((r) => r.max_tokens))] }));
+  const firstOf = (role) => swReq.filter((r) => r.role === role).sort((a, b) => a.t0 - b.t0);
+  ok("G Abschnittsweise", "Gemeinsamer Präfix als Cache-Block; je Gutachter zuerst ein Aufruf, die übrigen erst nach dessen Antwort", swReq.every((r) => r.cached) && ["A", "B"].every((ro) => { const L = firstOf(ro); return L.slice(1).every((r) => r.t0 >= L[0].t1); }), JSON.stringify(["A", "B"].map((ro) => firstOf(ro).slice(0, 2).map((r) => [r.t0 % 100000, r.t1 % 100000]))));
+  const aMerged = sw.issues.A.find((x) => x.parts === 2);
+  ok("G Abschnittsweise", "Zusammenführung ohne Modellaufruf: zwei Punkte zum selben Abschnitt mit überlappendem Zitat werden zu einem (schwererer Schweregrad bleibt)", aMerged && aMerged.sev === "major" && sw.issues.A.length === 2 && sw.issues.B.length === 2, JSON.stringify(sw.issues.A));
+  const mergeUnit = await page.evaluate(() => { const m = mergeIssues([{ severity: "minor", section: "2 Methoden", quote: "die Stichprobe war klein und nicht repräsentativ", issue_de: "A", part: "s1" }, { severity: "major", section: "Methoden", quote: "Die Stichprobe war klein und nicht repräsentativ für die Population", issue_de: "B", part: "global" }, { severity: "minor", section: "Methoden", quote: "ganz andere Stelle im Text hier", issue_de: "C", part: "s1" }]); return m.map((x) => [x.severity, x.parts.length, x.issue_de]); });
+  ok("G Abschnittsweise", "Zusammenführung: Nummerierung der Überschrift wird ignoriert, nicht überlappende Zitate bleiben getrennt, Sortierung nach Schweregrad", mergeUnit.length === 2 && mergeUnit[0][0] === "major" && mergeUnit[0][1] === 2 && /Ergänzend: A/.test(mergeUnit[0][2]) && mergeUnit[1][2] === "C", JSON.stringify(mergeUnit));
+  const swPrompt = state.calls.filter((c) => c.kind === "reviewer" && /REVIEW SCOPE: ONE SECTION/.test(c.prompt)).pop().prompt;
+  const glPrompt = state.calls.filter((c) => c.kind === "reviewer" && /REVIEW SCOPE: MANUSCRIPT MAP/.test(c.prompt)).pop().prompt;
+  ok("G Abschnittsweise", "Abschnittsaufruf: Kontext, Gliederung mit Rolle und Funktion, Nachbarabsätze und nur die Quellen des Abschnitts; höchstens 4 Punkte und kompakte Ausgabe", /OUTLINE OF THE MANUSCRIPT/.test(swPrompt) && /\[role: /.test(swPrompt) && /END OF THE PRECEDING SECTION/.test(swPrompt) && /At most 4 issues/.test(swPrompt) && /SOURCE LEGEND \(keys cited in this section\)/.test(swPrompt) && /at most 40 words/.test(swPrompt) && /without indentation/.test(swPrompt) && !/"verdict_de"/.test(swPrompt));
+  ok("G Abschnittsweise", "Gesamtdurchgang: kompakte Karte mit allen Überschriften, Einleitung und Schluss vollständig; höchstens 6 Makropunkte, nur hier Gesamturteil (höchstens 80 Wörter)", /MANUSCRIPT MAP/.test(glPrompt) && /At most 6 issues/.test(glPrompt) && /"verdict_de"/.test(glPrompt) && /at most 80 words/.test(glPrompt) && /paragraphs? omitted/.test(glPrompt));
+  /* 429 once: from then on one call at a time, review complete, message visible in the panel */
+  state.reviewerDelayMs = 250; state.rate429At = 2; state.secSeen429 = 0; state.req429 = null; r0v = state.requests.length;
+  await page.evaluate(() => { S.review.panel = null; doReviewPanel("scientific", "sections"); }); await page.waitForTimeout(200); await idle();
+  state.reviewerDelayMs = 0;
+  const rl = await panelState(); const rlReq = revOf(r0v).filter((r) => r.status !== 429).sort((a, b) => a.t0 - b.t0);
+  const retry429 = rlReq.find((r) => state.req429 && r.role === state.req429.role && r.sec === state.req429.sec && r.t0 > state.t429);
+  const late = retry429 ? rlReq.filter((r) => r.t0 >= retry429.t1) : [];
+  ok("G Abschnittsweise", "Erster HTTP 429: ab dann ein Aufruf nach dem anderen, die Begutachtung wird vollständig", state.req429 && retry429 && late.length >= 3 && late.every((r, i) => i === 0 || late[i - 1].t1 <= r.t0 + 5) && rl.notices.includes("http_429") && rl.editor && Object.values(rl.st).every((x) => !/failed|interrupted/.test(x)), JSON.stringify({ late: late.map((r) => [r.role, r.t0 % 100000, r.t1 % 100000]), notices: rl.notices, st: rl.st }));
+  const vis429 = await page.evaluate(() => { S.stage = "pruefung"; render(); const el = document.querySelector("#rv-diag"); return { text: el ? el.textContent : "", visible: !!(el && el.offsetParent) }; });
+  ok("G Abschnittsweise", "Die Meldung zu HTTP 429 ist im Panel ohne Tooltip sichtbar", vis429.visible && vis429.text.includes("Ratenlimit des API-Kontos erreicht. Die Gutachten laufen jetzt nacheinander."), vis429.text.slice(0, 200));
+  /* stream breaks in the third section call (every attempt): status "unterbrochen"; "Fortsetzen" runs only the open part */
+  state.breakSection = 3; state.secSeen = 0; state.breakKey = null;
+  await page.evaluate(() => { S.review.panel = null; doReviewPanel("scientific", "sections"); }); await page.waitForTimeout(200); await idle();
+  const br = await panelState();
+  const brUi = await page.evaluate(() => ({ banner: !!document.querySelector("#resume-banner"), diag: (document.querySelector("#rv-diag") || {}).textContent || "", chips: (document.querySelector("#rv-chips") || {}).textContent || "" }));
+  const brokenTries = state.requests.filter((r) => r.broken).length;
+  state.breakSection = 0; state.breakKey = null; const c0 = state.calls.length;
+  await page.evaluate(() => document.querySelector("#resume-go").click()); await page.waitForTimeout(200); await idle();
+  const brAfter = state.calls.slice(c0); const br2 = await panelState();
+  ok("A Wiederaufnahme", "Stream bricht im dritten Abschnittsaufruf ab: nach drei Wiederholungen Teil „unterbrochen“ (nicht fehlgeschlagen), Fortsetzen mit einem Tipp angeboten", brokenTries === 4 && br.task === "interrupted" && Object.values(br.st).join(",").split(",").filter((x) => x === "interrupted").length === 1 && !br.editor && brUi.banner && /unterbrochen/.test(brUi.chips) && /Bildschirmsperre oder App-Wechsel/.test(brUi.diag), JSON.stringify({ brokenTries, st: br.st, task: br.task, banner: brUi.banner }));
+  ok("A Wiederaufnahme", "Nach „Fortsetzen“ laufen nur die offenen Teile (ein Gutachteraufruf), danach der Herausgeber; Begutachtung vollständig", brAfter.filter((c) => c.kind === "reviewer").length === 1 && brAfter.filter((c) => c.kind === "editor").length === 1 && br2.editor && br2.task === "completed" && Object.values(br2.st).every((x) => x.split(",").every((y) => y === "done")), JSON.stringify({ calls: brAfter.map((c) => c.kind + (c.role || "")), st: br2.st }));
+  /* page hidden during a call: part "unterbrochen", continued automatically when the page is visible again */
+  state.hideAt = 2; state.secSeenHide = 0;
+  await page.evaluate(() => { S.review.panel = null; doReviewPanel("scientific", "sections"); });
+  await page.waitForFunction(() => { const P0 = S.review.panel; return P0 && Object.values(P0.reviewers).some((g) => Object.values(g.parts || {}).some((x) => x.status === "interrupted")); }, null, { timeout: 30000 });
+  const hd = await page.evaluate(() => ({ busy: !!S.busy, chips: (document.querySelector("#rv-chips") || {}).textContent || "", failed: Object.values(S.review.panel.reviewers).some((g) => Object.values(g.parts || {}).some((x) => x.status === "failed")) }));
+  await page.waitForTimeout(300);
+  await page.evaluate(() => { window.__vis = "visible"; document.dispatchEvent(new Event("visibilitychange")); }); await idle();
+  const hd2 = await panelState(); const hlog = await page.evaluate(async () => (await loadAiLogs(S.project.id)).filter((l) => l.hidden && l.code === "stream_error").length);
+  ok("A Sichtbarkeit", "Seite während eines Aufrufs verborgen: Teil „unterbrochen“ statt „fehlgeschlagen“, danach automatische Fortsetzung, Begutachtung vollständig; das KI-Protokoll vermerkt die verborgene Seite", hd.busy && !hd.failed && /unterbrochen/.test(hd.chips) && hd2.editor && hd2.task === "completed" && Object.values(hd2.st).every((x) => x.split(",").every((y) => y === "done")) && hlog >= 1, JSON.stringify({ hd, st: hd2.st, hlog }));
+  const le = await page.evaluate(() => { openSettings(); const t = lastErrorText(); const btnOk = !!document.querySelector("#copy-last-error"); S.view = "project"; render(); return { t, btnOk }; });
+  ok("A Sichtbarkeit", "Einstellungen: „Letzten Fehler kopieren“ mit Aufgabe, Modell, Fehlercode, Dauer, max_tokens, Zeit und Sichtbarkeit; ohne Schlüssel und ohne Manuskripttext", le.btnOk && /Aufgabe: /.test(le.t) && /Fehlercode: stream_error/.test(le.t) && /max_tokens: \d+/.test(le.t) && /verborgen: ja/.test(le.t) && !/sk-ant/.test(le.t) && !/\[@R\d/.test(le.t), le.t.replace(/\n/g, " | ").slice(0, 300));
+  const wk = await page.evaluate(() => { const calls = []; const keep = navigator.wakeLock; Object.defineProperty(navigator, "wakeLock", { configurable: true, value: { request: async () => { calls.push("req"); return { released: false, release: async () => { calls.push("rel"); } }; } } });
+    return new Promise((res) => { run("Wachtest", async () => { calls.push("hint:" + !!document.querySelector("#run-awake")); await sleep(30); }, { kind: "reporting" }).then(() => { Object.defineProperty(navigator, "wakeLock", { configurable: true, value: keep }); res(calls); }); }); });
+  ok("A Sichtbarkeit", "keepAwake: Bildschirmsperre beim Start angefordert und am Ende freigegeben; Hinweis „Bildschirm eingeschaltet lassen“ bei langen Läufen", wk.join() === "req,hint:true,rel", wk.join());
+  await page.evaluate((j) => { S.review.panel = JSON.parse(j); S.settings.reviewScope = "sections"; return Store.save(P.part(S.project.id, "review"), S.review); }, keepPanel);
   /* journal, declarations, export package */
   await page.evaluate(() => { S.project.guidelines = "Perspectives: up to 1300 words, abstract 150 words unstructured. Required: conflict of interest, funding, AI use, data availability."; }); await page.evaluate(() => run("Zeitschriftenprofil", journalCore)); await idle();
   const jp = await page.evaluate(() => ({ J: S.project.journalProfile, gaps: (() => { S.stage = "export"; render(); return [...document.querySelectorAll(".panel .row.small")].map((x) => x.textContent).filter((t) => /Erklärungen|Zeitschriftenprofil|Wortgrenze/.test(t)); })() }));
@@ -266,6 +342,18 @@ const respond = makeResponder(state);
   const reqsB = state.requests.slice();
   metrics.benchmarkRequests = { n: reqsB.length, sumMaxTokens: reqsB.reduce((x, r) => x + r.max_tokens, 0), v22Equivalent: reqsB.length * 32000, byKind: state.calls.reduce((m, c) => { m[c.kind] = (m[c.kind] || 0) + 1; return m; }, {}), promptChars: state.calls.reduce((x, c) => x + c.len, 0) };
   ok("A Budget", "Summe der angeforderten Token-Obergrenzen im Benchmark deutlich unter dem Wert, den v2.2 für dieselben Aufrufe reserviert hätte (≥ 32000 je Aufruf)", metrics.benchmarkRequests.sumMaxTokens < metrics.benchmarkRequests.v22Equivalent * 0.6, metrics.benchmarkRequests.sumMaxTokens + " gegenüber " + metrics.benchmarkRequests.v22Equivalent);
+  /* v2.5: reload in the middle of a section-wise review */
+  state.reloadAfterReviewer = 4; state.revSeen = 0;
+  await page.evaluate(() => { S.review.panel = null; doReviewPanel("scientific", "sections"); });
+  await page.waitForTimeout(2500); await page.waitForFunction(() => typeof S !== "undefined" && C.ready && !S.loadingProjects, null, { timeout: 30000 });
+  await installMocks(); state.holdReviewer = false;
+  const rld = await page.evaluate(async (id) => { await openProject(id); S.stage = "pruefung"; render(); const P0 = S.review.panel; const parts = Object.values(P0.reviewers).flatMap((g) => P0.partIds.map((x) => g.parts[x]));
+    return { banner: !!document.querySelector("#resume-banner"), text: (document.querySelector("#resume-banner") || {}).textContent || "", done: parts.filter((x) => x && x.status === "done").length, total: P0.partIds.length * 2, status: S.tasks.items[0].status }; }, pidB);
+  const cR = state.calls.length;
+  await page.evaluate(() => document.querySelector("#resume-go").click()); await page.waitForTimeout(200); await idle();
+  const rld2 = await panelState(); const rldCalls = state.calls.slice(cR).filter((c) => c.kind === "reviewer").length;
+  const ids = Object.values(rld2.issues).flat().map((x) => x.id); const texts = Object.values(rld2.issues).flat().map((x) => x.sec + "|" + x.q);
+  ok("A Wiederaufnahme", "Neuladen mitten in der Begutachtung: Fortsetzen wird angeboten, nur offene Teile laufen, keine doppelten Punkte", rld.banner && /Teilen fertig/.test(rld.text) && rld.done >= 2 && rld.done < rld.total && rldCalls === rld.total - rld.done && rld2.editor && new Set(ids).size === ids.length && rld2.issues.A.length === 2 && rld2.issues.B.length === 2, JSON.stringify({ rld, rldCalls, a: rld2.issues.A.length, b: rld2.issues.B.length }));
 
   /* ===================== B. Discovery failure paths and supplementary searches ===================== */
   state.s2Fail = true;

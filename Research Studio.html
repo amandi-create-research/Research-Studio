@@ -370,6 +370,21 @@ async function pool(items, n, fn) {
   await Promise.all(workers);
   return out;
 }
+/* pool whose width can shrink while it runs (e.g. to 1 after a rate limit) */
+function dynPool(items, getLimit, fn) {
+  return new Promise((resolve, reject) => {
+    let i = 0, active = 0, stop = false;
+    const next = () => {
+      if (stop) return;
+      if (i >= items.length && active === 0) { resolve(); return; }
+      while (!stop && i < items.length && active < Math.max(1, getLimit())) {
+        const it = items[i++]; active++;
+        Promise.resolve().then(() => fn(it)).then(() => { active--; next(); }, (e) => { stop = true; reject(e); });
+      }
+    };
+    next();
+  });
+}
 const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-5);
 const trunc = (s, n) => { s = String(s || ""); return s.length > n ? s.slice(0, n).replace(/\s+\S*$/, "") + " …" : s; };
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -486,7 +501,7 @@ const FIXED_OUTLINES = {
 const fixedOutlineOf = (p) => FIXED_OUTLINES[typeInfo(p.type).fixed] || null;
 const secHeadOnly = (sec) => !!(sec && sec.headingOnly);
 const secIsEmpty = (sec) => !secHeadOnly(sec) && !(S.sections[sec.id] && S.sections[sec.id].text);
-const APP_VERSION = "2.4";
+const APP_VERSION = "2.5";
 const TYPE_GROUPS = [["review", "Übersichtsarbeiten und Artikel"], ["format", "Weitere Publikationsformate"], ["chapter", "Kapitel einer Qualifikationsarbeit"]];
 const typeInfo = (type) => TYPES[type] || TYPES.narrative;
 const TYPE_HINTS = {
@@ -689,7 +704,8 @@ function errText(e) {
       case "no_model": return "Für diese Aufgabe ist kein Sprachmodell gewählt. Wähle eines unter Einstellungen.";
       case "no_key": return "Für das gewählte " + N + "-Modell ist noch kein " + api + "-Schlüssel eingetragen. Trage ihn unter Einstellungen ein oder wähle dort ein Modell eines Anbieters, dessen Schlüssel du hast.";
       case "budget_insufficient": return "Der nächste Schritt (" + (e.label || "KI-Anfrage") + ") kann bis zu " + fmtUsd(e.need) + " kosten; im Projektbudget sind noch " + fmtUsd(e.left) + " frei. Die App hat angehalten, bevor Kosten entstehen. Erhöhe das Budget unter „Projekt bearbeiten“ oder wähle für diese Aufgabe ein günstigeres Modell; fortsetzen kannst du danach über „Aufgaben“.";
-      case "timeout": return "Die " + api + " hat mehrere Minuten lang keine Daten geschickt. Der Schritt wurde einmal wiederholt und dann abgebrochen. Bereits gespeicherte Ergebnisse bleiben erhalten; setze ihn über „Aufgaben“ fort.";
+      case "interrupted": return "Der Lauf wurde unterbrochen. Gespeicherte Teile bleiben erhalten; er wird fortgesetzt, sobald die App wieder sichtbar ist, oder über „Fortsetzen“.";
+      case "timeout": return "Die " + api + " hat mehrere Minuten lang keine Daten geschickt. Der Schritt wurde mehrfach wiederholt und dann angehalten. Bereits gespeicherte Ergebnisse bleiben erhalten; setze ihn über „Aufgaben“ fort.";
       case "budget": return "Das API-Budget dieses Projekts ist aufgebraucht. Erhöhe es unter „Projekt bearbeiten“, wenn du weitermachen möchtest.";
       case "quota": return "Das Guthaben oder Kontingent deines OpenAI-Kontos ist aufgebraucht. Lade es auf platform.openai.com unter Billing auf oder wähle für diese Aufgabe ein Claude-Modell.";
       case "http_401": return "Der " + api + "-Schlüssel wird nicht akzeptiert. Prüfe ihn unter Einstellungen.";
@@ -697,7 +713,7 @@ function errText(e) {
       case "http_404": if (!oa && /workspace/i.test(m)) return "Die eingetragene Claude-Workspace-ID wurde nicht gefunden oder dein Schlüssel hat dort keinen Zugriff. Prüfe sie unter Einstellungen.";
         return "Das gewählte Modell ist für deinen " + api + "-Schlüssel nicht verfügbar. Wähle unter Einstellungen ein anderes.";
       case "http_413": case "prompt_too_large": return "Zu viel Text für eine Anfrage. Reduziere die Zahl der Studien oder kürze Volltexte und eigene Kapitel.";
-      case "http_429": return "Das Ratenlimit der " + api + " ist erreicht. Warte eine Minute und starte den Schritt erneut.";
+      case "http_429": return "Das Ratenlimit der " + api + " ist erreicht. Die App hat mehrfach gewartet und neu versucht; der Schritt wird später automatisch oder über „Fortsetzen“ fortgesetzt.";
       case "http_500": case "http_502": case "http_503": case "http_529": return "Die " + api + " ist gerade überlastet. Versuche es in einigen Minuten erneut.";
       case "http_400": if (!oa && /workspace/i.test(m)) return /not scoped to a workspace/i.test(m) ? "Dein Claude-API-Schlüssel ist keinem Workspace zugeordnet. Erstelle in der Claude Console einen neuen Schlüssel und wähle dabei einen Workspace aus, oder trage unter Einstellungen die Workspace-ID ein." : "Die eingetragene Claude-Workspace-ID ist ungültig. Prüfe sie unter Einstellungen.";
         return /credit balance|billing|quota/i.test(m) ? (oa ? "Dein OpenAI-Guthaben ist aufgebraucht. Lade es auf platform.openai.com unter Billing auf." : "Dein API-Guthaben ist aufgebraucht. Lade es in der Claude Console unter Billing auf.") : "Die " + api + " lehnt die Anfrage ab: " + trunc(m, 220);
@@ -1232,7 +1248,9 @@ const TASK_PROFILES = {
   condense: { de: "Abschnitt verdichten", tier: "complex", out: 2000, outMax: 6000, effort: "low", scale: true },
   revise: { de: "Gezielte Überarbeitung", tier: "complex", out: 2000, outMax: 5000, effort: "medium", scale: true },
   verify: { de: "Revision prüfen", tier: "default", out: 2000, effort: "low", cache: true },
-  review: { de: "Fachgutachten", tier: "complex", out: 8000, effort: "medium" },
+  review: { de: "Fachgutachten (ganzes Manuskript)", tier: "complex", out: 8000, effort: "medium" },
+  review_section: { de: "Fachgutachten je Abschnitt", tier: "complex", out: 2500, effort: "low" },
+  review_global: { de: "Fachgutachten Gesamtdurchgang", tier: "complex", out: 3500, effort: "medium" },
   editor: { de: "Herausgebersynthese", tier: "complex", out: 4000, effort: "low" },
   claims: { de: "Aussagen gegen Quellen prüfen", tier: "default", out: 4000, effort: "low", cache: true },
   classify: { de: "Aussagen klassifizieren", tier: "quick", out: 3000, effort: "low", cache: true },
@@ -1258,7 +1276,7 @@ const STAGES = [
   { id: "plan", de: "Synthese und Argumentationsplan", tasks: ["synthesis", "visuals", "structure", "modelanalysis"], tier: "complex", why: "Bestimmt Gliederung, Überschriften und Argumentationslinie des Manuskripts." },
   { id: "write", de: "Manuskript schreiben", tasks: ["write", "expand", "condense", "abstract", "style"], tier: "complex", why: "Die sprachliche und argumentative Qualität des Textes hängt vor allem hiervon ab." },
   { id: "check", de: "Aussagen- und Quellenprüfung", tasks: ["claims", "classify", "verify", "ask", "journal", "reporting"], tier: "default", why: "Vergleicht Sätze mit Quellen; viele kurze Anfragen." },
-  { id: "review", de: "Gutachten", tasks: ["review"], tier: "complex", why: "Kritische Lektüre des ganzen Manuskripts; braucht ein starkes Modell, aber kein langes Nachdenken." },
+  { id: "review", de: "Gutachten", tasks: ["review", "review_section", "review_global"], tier: "complex", why: "Kritische Lektüre des ganzen Manuskripts; braucht ein starkes Modell, aber kein langes Nachdenken." },
   { id: "revise", de: "Herausgebersynthese und Revision", tasks: ["editor", "revise"], tier: "complex", why: "Setzt die Gutachterpunkte gezielt im Text um." },
 ];
 const STAGE_OF = Object.fromEntries(STAGES.flatMap((g) => g.tasks.map((t) => [t, g.id])));
@@ -1346,6 +1364,40 @@ function salvageJson(text) {
   }
   return undefined;
 }
+/* ---- v2.5: retries, page visibility and screen wake lock (iPad home-screen app) ---- */
+const BACKOFF = { net: [5000, 15000, 30000], rate: 5000, rateMax: 6 };
+const NET_CODES = new Set(["timeout", "stream_error", "network"]);
+const RETRY_HTTP = new Set(["http_429", "http_500", "http_502", "http_503", "http_529"]);
+const VIS = { hiddenCount: 0, lastHidden: 0 };
+const RL = { hits: 0 };
+const AUTO = { delayMs: 60000, streak: 0 };
+const pageHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+function waitVisible(signal) {
+  if (!pageHidden()) return Promise.resolve();
+  return new Promise((res, rej) => {
+    const on = () => { if (!pageHidden()) { document.removeEventListener("visibilitychange", on); res(); } };
+    document.addEventListener("visibilitychange", on);
+    if (signal) signal.addEventListener("abort", () => { document.removeEventListener("visibilitychange", on); rej({ kind: "ai", code: "cancelled" }); }, { once: true });
+  });
+}
+const WAKE = { lock: null };
+/* keepAwake(): requests the screen wake lock at the start of a run and again whenever the page becomes visible while a run is
+   active (the system releases it when the page is hidden); keepAwake(false) releases it. Not every iOS version grants it to
+   home-screen apps; errors are ignored. */
+async function keepAwake(on) {
+  if (on === false) { const l = WAKE.lock; WAKE.lock = null; try { if (l && !l.released) await l.release(); } catch { /* already released */ } return; }
+  if (!S.busy || typeof navigator === "undefined" || !navigator.wakeLock || pageHidden()) return;
+  try { if (!WAKE.lock || WAKE.lock.released) WAKE.lock = await navigator.wakeLock.request("screen"); } catch { WAKE.lock = null; }
+}
+document.addEventListener("visibilitychange", () => {
+  if (pageHidden()) { VIS.hiddenCount++; VIS.lastHidden = Date.now(); return; }
+  if (S.busy) keepAwake(true); else setTimeout(autoResume, 400);
+});
+/* last failed model call, for "Letzten Fehler kopieren" (no key, no manuscript text) */
+function noteLastError(task, model, e, ms, maxTokens, hidden, attempts) {
+  S.settings.lastError = { at: nowISO(), task, taskDe: (TASK_PROFILES[task] || {}).de || task, model, code: (e && e.code) || "", status: (e && e.status) || null, message: trunc(str((e && e.message) || ""), 400), ms, maxTokens, hidden: !!hidden, attempts, appVersion: APP_VERSION };
+  saveSettingsSoon(800);
+}
 async function readEvents(res, handle, signal, provider) {
   const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = "";
   const IDLE_MS = (S.settings && S.settings.idleTimeoutSec ? S.settings.idleTimeoutSec : 900) * 1000;
@@ -1392,7 +1444,8 @@ async function postWithRetry(url, headers, body, signal, provider) {
     if (res.ok) return res;
     let msg = "", type = "", code = "";
     try { const j = await res.json(); msg = (j.error && j.error.message) || ""; type = (j.error && j.error.type) || ""; code = (j.error && j.error.code) || ""; } catch {}
-    if ([429, 500, 502, 503, 529].includes(res.status) && code !== "insufficient_quota" && attempt < 4) { const ra = Number(res.headers.get("retry-after")) || 0; if (S.busy) { S.busy.detail = (res.status === 429 ? "Ratenlimit erreicht" : "Anbieter überlastet") + ", neuer Versuch " + (attempt + 1) + " von 4 …"; renderRunbar(); } await sleep(Math.max(ra * 1000, 5000 * (attempt + 1)), signal); continue; }
+    if (res.status === 429) RL.hits++;
+    if ([429, 500, 502, 503, 529].includes(res.status) && code !== "insufficient_quota" && attempt < BACKOFF.rateMax - 1) { const ra = Number(res.headers.get("retry-after")) || 0; if (S.busy) { S.busy.detail = (res.status === 429 ? "Ratenlimit des API-Kontos erreicht" : "Der Anbieter ist überlastet") + ", neuer Versuch " + (attempt + 2) + " von " + BACKOFF.rateMax + " …"; renderRunbar(); } await sleep(Math.max(ra * 1000, BACKOFF.rate * (attempt + 1)), signal); continue; }
     throw { kind: "ai", code: code === "insufficient_quota" ? "quota" : "http_" + res.status, status: res.status, provider, message: msg, type };
   }
 }
@@ -1477,21 +1530,32 @@ async function ai(prompt, o = {}) {
     if (hit && hit.value !== undefined) { logAI({ tier: route.tier, task, model, provider: info.provider, prompt: full, response: hit.text, usage: { input: 0, output: 0 }, cost: 0, cached: true, ms: 0 }); if (S.curTask) S.curTask.cacheHits = (S.curTask.cacheHits || 0) + 1; return hit.value; }
   }
   const inTok = estTokens(full);
-  let outRes = null; let retries = 0; let partialText = "";
+  let outRes = null; let retries = 0; let partialText = ""; let netRetries = 0; let hiddenWaits = 0;
   if (S.busy && !S.busy.waitSince) S.busy.waitSince = Date.now();
   for (let attempt = 0; ; attempt++) {
     const worst = priceOf(model, inTok, cap);
     budgetCheck(p, worst, cfg.de);
     S.reserved = (S.reserved || 0) + worst;
-    const t0 = Date.now(); let res;
+    const t0 = Date.now(); let res; const vis0 = VIS.hiddenCount;
     try { res = await (info.provider === "openai" ? callOpenAI : callAnthropic)(model, content, key, { onText, signal, maxTokens: cap, effort, cachePrefix: o.cachePrefix }); }
     catch (e) {
       S.reserved = Math.max(0, (S.reserved || 0) - worst);
       if (e && e.code === "cancelled") throw e;
-      logAI({ tier: route.tier, task, model, provider: info.provider, prompt: full, error: errText(e), ms: Date.now() - t0, maxTokens: cap, effort, fallback: route.fallback ? route.wanted : "" });
+      const hid = VIS.hiddenCount !== vis0 || pageHidden(); if (e && typeof e === "object") e.hidden = hid;
+      logAI({ tier: route.tier, task, model, provider: info.provider, prompt: full, error: errText(e), code: (e && e.code) || "", ms: Date.now() - t0, maxTokens: cap, effort, hidden: hid, fallback: route.fallback ? route.wanted : "" });
+      noteLastError(task, model, e, Date.now() - t0, cap, hid, attempt + 1);
       if (e && e.code === "http_400" && /effort|output_config/i.test(e.message || "") && supportsEffort(model)) { (S.noEffort = S.noEffort || new Set()).add(model); retries++; if (retries <= 1) continue; }
       if (e && e.text && e.text.length > partialText.length) partialText = e.text;
-      if (e && (e.code === "timeout" || e.code === "stream_error") && retries < 1 && !(signal && signal.aborted)) { retries++; if (S.busy) { S.busy.detail = "Die Verbindung brach ab. Der Schritt wird einmal wiederholt …"; renderRunbar(); } continue; }
+      if (e && NET_CODES.has(e.code) && !(signal && signal.aborted)) {
+        /* broken off while the page was hidden (screen lock, app switch): wait until it is visible again, then repeat */
+        if (hid && hiddenWaits < 5) { hiddenWaits++; if (o.onInterrupt) { try { o.onInterrupt(e); } catch { /* display only */ } }
+          if (S.busy) { S.busy.detail = "Verbindung unterbrochen, meist durch Bildschirmsperre oder App-Wechsel. Der Schritt wird fortgesetzt, sobald die App wieder sichtbar ist."; renderRunbar(); }
+          await waitVisible(signal); await sleep(800, signal); continue; }
+        if (netRetries < BACKOFF.net.length) { const w = BACKOFF.net[netRetries++];
+          if (S.busy) { S.busy.detail = "Die Verbindung brach ab. Neuer Versuch " + netRetries + " von " + BACKOFF.net.length + " in " + Math.round(w / 1000) + " s …"; renderRunbar(); }
+          await sleep(w, signal); await waitVisible(signal); continue; }
+      }
+      if (e && typeof e === "object" && (NET_CODES.has(e.code) || RETRY_HTTP.has(e.code))) e.interrupted = true;
       if (S.curTask) S.curTask.errors = [...(S.curTask.errors || []), { at: nowISO(), msg: errText(e) }].slice(-10);
       if (o.partialOnFail && json && partialText) { const v = salvageJson(partialText); if (v && typeof v === "object") { logEvent("Unvollständige Antwort (" + cfg.de + ") gespeichert: alle vollständigen Teile übernommen"); return Object.assign(v, { _partial: true }); } }
       throw e;
@@ -1499,10 +1563,10 @@ async function ai(prompt, o = {}) {
     S.reserved = Math.max(0, (S.reserved || 0) - worst);
     if (!res.usage.reported) { res.usage.input = inTok; res.usage.output = estTokens(res.text); }
     const cost = addUsage(model, res.usage, { task });
-    logAI({ tier: route.tier, task, model, provider: info.provider, prompt: full, response: res.text, usage: res.usage, cost, stop: res.stop, ms: Date.now() - t0, maxTokens: cap, effort, fallback: route.fallback ? route.wanted : "" });
+    logAI({ tier: route.tier, task, model, provider: info.provider, prompt: full, response: res.text, usage: res.usage, cost, stop: res.stop, ms: Date.now() - t0, maxTokens: cap, effort, hidden: VIS.hiddenCount !== vis0 || pageHidden(), fallback: route.fallback ? route.wanted : "" });
     outRes = res;
     const cut = res.stop === "max_tokens" && (!res.text.trim() || (json && parseJsonLoose(res.text) === undefined && salvageJson(res.text) === undefined));
-    if (!cut || attempt >= 1 || cap >= 64000) break;
+    if (!cut || attempt >= 1 || cap >= 64000 || o.capFixed) break;
     cap = Math.min(64000, cap * 2);
     if (S.busy) { S.busy.detail = "Die Antwort war unvollständig. Der Schritt wird einmal mit mehr Spielraum wiederholt …"; renderRunbar(); }
   }
@@ -2969,10 +3033,11 @@ async function getFulltext(key) {
    The journal is saved when a task starts and when it ends, so a task that was running when the page closed is found again as
    "paused". All long steps skip work that is already saved (written sections, screened records, checked claims, finished
    reviewers), so resuming continues from the last checkpoint instead of starting over. */
-const TASK_STATUS = { pending: ["wartet", ""], running: ["läuft", "acc"], completed: ["abgeschlossen", "ok"], failed: ["fehlgeschlagen", "bad"], paused: ["pausiert", "warn"], cancelled: ["abgebrochen", ""] };
+const TASK_STATUS = { pending: ["wartet", ""], running: ["läuft", "acc"], completed: ["abgeschlossen", "ok"], failed: ["fehlgeschlagen", "bad"], paused: ["pausiert", "warn"], interrupted: ["unterbrochen", "warn"], cancelled: ["abgebrochen", ""] };
+const LONG_KINDS = new Set(["review", "synthesis", "writeAll", "extract", "appraise", "reporting", "autopilot"]);
 const RESUME = {
   autopilot: () => autopilot(), writeAll: () => doWriteAll(), claims: () => doClaims(), screen: () => doScreen(false), extract: () => doExtract(false),
-  review: () => doReviewPanel(), revise: () => doApplyRevisions(), search: () => doSearch(), prepare: () => doPrepare(), appraise: () => doAppraise(false), citations: () => doCitationSearch(), ledger: () => doLedgerAI(),
+  review: () => doReviewPanel(), synthesis: () => doSynthesis(), revise: () => doApplyRevisions(), search: () => doSearch(), prepare: () => doPrepare(), appraise: () => doAppraise(false), citations: () => doCitationSearch(), ledger: () => doLedgerAI(),
 };
 const saveTasks = () => { if (S.project) Store.save(P.part(S.project.id, "tasks"), S.tasks).catch(() => {}); };
 function sigIncluded() { return hashStr(included().map((r) => r.key + ":" + (r.extraction ? hashStr(JSON.stringify([r.extraction.main_findings, r.extraction.design, r.extraction.sample, (r.evidence || []).map((e) => e.quote)])) : "-")).join("|")); }
@@ -2981,26 +3046,46 @@ const SIGS = { included: sigIncluded, manuscript: sigManuscript };
 async function run(label, fn, meta = {}) {
   if (S.busy) return;
   const ctl = new AbortController();
-  S.busy = { label, detail: "", progress: null, ctl };
+  S.busy = { label, detail: "", progress: null, ctl, long: LONG_KINDS.has(meta.kind) };
   const ticker = setInterval(() => { if (S.busy && S.busy.waitSince) renderRunbar(); }, 3000);
   const t = S.project ? { id: "t_" + uid(), projectId: S.project.id, kind: meta.kind || "step", label, stage: S.stage, status: "running", startedAt: nowISO(), deps: meta.deps || [], inputSig: meta.deps ? meta.deps.map((d) => d + ":" + (SIGS[d] ? SIGS[d]() : "")).join(",") : "", cost: 0, calls: 0, tokens: 0, cacheHits: 0, errors: [], resume: RESUME[meta.kind] ? meta.kind : "" } : null;
   if (t) { S.tasks = S.tasks && S.tasks.items ? S.tasks : { items: [] }; S.tasks.items = [t, ...S.tasks.items].slice(0, 200); S.curTask = t; saveTasks(); }
-  let wake = null; try { if (navigator.wakeLock) wake = await navigator.wakeLock.request("screen"); } catch { wake = null; }
+  await keepAwake(true);
   render();
   try {
-    await fn({ signal: ctl.signal, update: (detail, progress) => { if (!S.busy) return; S.busy.detail = detail; S.busy.waitSince = Date.now(); S.busy.thinking = 0; if (progress != null) S.busy.progress = progress; renderRunbar(); } });
-    if (t) t.status = "completed";
+    const out = await fn({ signal: ctl.signal, update: (detail, progress) => { if (!S.busy) return; S.busy.detail = detail; S.busy.waitSince = Date.now(); S.busy.thinking = 0; if (progress != null) S.busy.progress = progress; renderRunbar(); } });
+    if (out && out.interrupted) { if (t) { t.status = "interrupted"; t.note = out.note || ""; } toast(out.note || errText({ kind: "ai", code: "interrupted" })); setTimeout(autoResume, AUTO.delayMs); }
+    else { if (t) t.status = "completed"; AUTO.streak = 0; }
   } catch (e) {
-    if (t) { t.status = e && e.code === "cancelled" ? "cancelled" : e && (e.code === "budget_insufficient" || e.code === "budget") ? "paused" : "failed"; if (!(e && e.code === "cancelled")) t.errors = [...t.errors, { at: nowISO(), msg: errText(e) }].slice(-10); }
+    const intr = e && e.code !== "cancelled" && !!e.interrupted;
+    if (t) { t.status = e && e.code === "cancelled" ? "cancelled" : e && (e.code === "budget_insufficient" || e.code === "budget") ? "paused" : intr ? "interrupted" : "failed"; if (!(e && e.code === "cancelled")) t.errors = [...t.errors, { at: nowISO(), msg: errText(e) }].slice(-10); }
     if (e && e.code === "cancelled") toast("Abgebrochen. Bereits gespeicherte Ergebnisse bleiben erhalten und werden beim Fortsetzen übersprungen.");
+    else if (intr) { toast(errText(e) + " Der Lauf wird automatisch fortgesetzt, sobald die App sichtbar ist; gespeicherte Teile werden nicht wiederholt."); setTimeout(autoResume, AUTO.delayMs); }
     else { console.warn("Research Studio: " + errText(e)); toast(errText(e), "bad"); }
   } finally {
-    try { if (wake) wake.release(); } catch { /* already released */ }
+    keepAwake(false);
     if (t) { t.endedAt = nowISO(); t.outputSig = meta.deps ? meta.deps.map((d) => d + ":" + (SIGS[d] ? SIGS[d]() : "")).join(",") : ""; saveTasks(); }
     clearInterval(ticker); S.curTask = null; S.busy = null; S.streaming = null; render();
   }
 }
-function openTasks() { return ((S.tasks && S.tasks.items) || []).filter((t) => ["paused", "failed", "cancelled"].includes(t.status) && t.resume && !t.resumedBy); }
+function openTasks() { return ((S.tasks && S.tasks.items) || []).filter((t) => ["paused", "interrupted", "failed", "cancelled"].includes(t.status) && t.resume && !t.resumedBy); }
+/* continues an interrupted run on its own when the app is visible again (at most three times in a row) */
+function autoResume() {
+  if (S.busy || !S.project || S.view !== "project" || pageHidden() || AUTO.streak >= 3) return;
+  const t = ((S.tasks && S.tasks.items) || []).find((x) => x.status === "interrupted" && x.resume && !x.resumedBy && x.projectId === S.project.id);
+  if (!t) return;
+  AUTO.streak++; toast("„" + t.label + "“ wird fortgesetzt. Bereits gespeicherte Teile werden nicht wiederholt.");
+  resumeTask(t);
+}
+/* after a reload: offer to continue an interrupted or paused run with one tap */
+function resumeBanner() {
+  if (S.busy || !S.project) return null;
+  const items = (S.tasks && S.tasks.items) || [];
+  const t = items.find((x, i) => ["paused", "interrupted"].includes(x.status) && x.resume && !x.resumedBy && x.projectId === S.project.id && !items.slice(0, i).some((y) => y.resume === x.resume && y.status === "completed"));
+  if (!t) return null;
+  const extra = t.resume === "review" && S.review && S.review.panel ? reviewProgressText(S.review.panel) : "";
+  return h("div", { class: "note warn", id: "resume-banner", style: "margin-bottom:14px" }, h("b", null, (t.status === "interrupted" ? "Unterbrochen: " : "Angehalten: ") + t.label + ". "), extra ? extra + ". " : "", "Bereits gespeicherte Teile werden nicht wiederholt. ", btn("Fortsetzen", () => resumeTask(t), { size: "xs", kind: "primary", id: "resume-go" }));
+}
 function resumeTask(t) { const f = RESUME[t.resume]; if (!f) return; t.resumedBy = nowISO(); saveTasks(); $("#modal").hidden = true; f(); }
 function showTasks() {
   const items = (S.tasks && S.tasks.items) || [];
@@ -3013,7 +3098,7 @@ function showTasks() {
           h("div", { class: "tiny muted mono" }, fmtDate(t.startedAt) + (dur(t) ? " · " + dur(t) : "") + " · " + (t.calls || 0) + " KI-Aufrufe" + (t.cacheHits ? ", " + t.cacheHits + " aus dem Cache" : "") + " · " + fmtUsd(t.cost) + (STAGE_INFO[t.stage] ? " · " + stageTitle(t.stage) : "")),
           (t.errors || []).length ? h("div", { class: "small", style: "color:var(--bad)" }, t.errors[t.errors.length - 1].msg) : null,
           t.note ? h("div", { class: "small muted" }, t.note) : null),
-        ["paused", "failed", "cancelled"].includes(t.status) && t.resume && !t.resumedBy ? btn("Fortsetzen", () => resumeTask(t), { size: "xs", kind: "primary", disabled: !!S.busy }) : null)); }))
+        ["paused", "interrupted", "failed", "cancelled"].includes(t.status) && t.resume && !t.resumedBy ? btn("Fortsetzen", () => resumeTask(t), { size: "xs", kind: "primary", disabled: !!S.busy }) : null)); }))
       : empty("Noch keine Aufgaben in diesem Projekt.")), (close) => [btn("Schließen", close, { kind: "ghost" })]);
 }
 function showCosts() {
@@ -3047,6 +3132,7 @@ function renderRunbar() {
   rb.hidden = false;
   rb.replaceChildren(h("div", { class: "run-in" }, h("div", { class: "spin", "aria-hidden": "true" }),
     h("div", { style: "min-width:0" }, h("div", { class: "run-t" }, h("span", null, b.label), b.progress == null ? null : h("span", { class: "pct" }, Math.min(100, Math.round(b.progress * 100)) + " %")), h("div", { class: "run-d", role: "status" }, (b.detail || AIN() + " denkt nach. Lange Schritte dauern bis zu einigen Minuten.") + (b.waitSince ? " · " + Math.round((Date.now() - b.waitSince) / 1000) + " s" + (b.thinking ? ", denkt nach" : "") : "")),
+      b.long ? h("div", { class: "run-d tiny", id: "run-awake" }, "Bildschirm eingeschaltet lassen und die App nicht wechseln.") : null,
       h("div", { class: "prog" + (b.progress == null ? " indet" : ""), role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": b.progress == null ? null : String(Math.round(b.progress * 100)) }, h("i", { style: "width:" + (b.progress == null ? 35 : Math.max(4, Math.min(100, Math.round(b.progress * 100)))) + "%" }))),
     btn("Stopp", () => b.ctl.abort(), { icon: "stop", size: "sm" })));
 }
@@ -3164,7 +3250,7 @@ function viewProject() {
       h("span", { class: "num" }, done ? icon("check") : String(i + 1)), h("span", null, h("span", { class: "t", style: "display:block" }, stageTitle(s)), h("span", { class: "s", style: "display:block" }, s === "suche" && p.type === "ch_methods" ? "Leitlinien und Methodenquellen" : STAGE_INFO[s].s)));
   }));
   const body = S.loadingProject ? [panel("Projekt wird geladen", null, empty("Bibliothek, Abschnitte und Protokoll werden geladen …"))] : stageView(S.stage);
-  return h("div", null, head, h("div", { class: "proj" }, rail, h("div", { style: "min-width:0" }, S.loadingProject ? null : guideCard(), body)));
+  return h("div", null, head, h("div", { class: "proj" }, rail, h("div", { style: "min-width:0" }, S.loadingProject ? null : resumeBanner(), S.loadingProject ? null : guideCard(), body)));
 }
 function stageView(stage) {
   switch (stage) {
@@ -3197,7 +3283,7 @@ function showLog(tab) {
       logs.length ? h("div", { class: "row small", style: "margin-bottom:10px" }, sm.map((o) => chip(o.name + " · " + o.calls + " Anfragen · " + fmtUsd(o.cost)))) : empty("Noch keine KI-Anfragen in diesem Projekt."),
       logs.length ? h("div", { class: "stack-s" }, logs.slice(0, 300).map((l) => h("div", { class: "rec" }, h("div", { class: "between", style: "flex-wrap:nowrap;align-items:flex-start" },
         h("div", { style: "min-width:0" }, h("div", { class: "small" }, h("b", null, l.task || "Anfrage"), " · " + (l.modelName || l.model)),
-          h("div", { class: "tiny muted mono" }, fmtDate(l.at) + (STAGE_INFO[l.stage] ? " · " + STAGE_INFO[l.stage].t : "") + " · " + (((l.usage && l.usage.input) || 0) + ((l.usage && l.usage.output) || 0)).toLocaleString("de-DE") + " Tokens · " + fmtUsd(l.cost) + " · " + (Math.round((l.ms || 0) / 100) / 10).toLocaleString("de-DE") + " s"),
+          h("div", { class: "tiny muted mono" }, fmtDate(l.at) + (STAGE_INFO[l.stage] ? " · " + STAGE_INFO[l.stage].t : "") + " · " + (((l.usage && l.usage.input) || 0) + ((l.usage && l.usage.output) || 0)).toLocaleString("de-DE") + " Tokens · " + fmtUsd(l.cost) + " · " + (Math.round((l.ms || 0) / 100) / 10).toLocaleString("de-DE") + " s" + (l.hidden ? " · Seite verborgen" : "") + (l.promptVersion ? " · Prompt " + l.promptVersion : "")),
           l.error ? h("div", { class: "small", style: "color:var(--bad)" }, l.error) : null),
         btn("Anzeigen", () => showAiCall(l), { size: "xs", kind: "ghost", icon: "eye" }))))) : null,
       logs.length > 300 ? h("p", { class: "tiny muted" }, "Gezeigt werden die neuesten 300 von " + logs.length + " Anfragen. Das Audit-Protokoll enthält alle.") : null);
@@ -4669,7 +4755,8 @@ function showAiCall(l) {
   const pre = (t) => h("pre", { class: "mono tiny", style: "white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto;background:var(--sheet-2);padding:10px;border-radius:6px;margin:0" }, t);
   modal("KI-Anfrage · " + (l.task || "Anfrage"), h("div", { class: "stack" },
     h("dl", { class: "kv" }, h("dt", null, "Zeitpunkt"), h("dd", null, fmtDate(l.at)), h("dt", null, "Modell"), h("dd", null, (l.modelName || l.model) + " (" + vendorOf(l.model) + ")"),
-      h("dt", null, "Tokens"), h("dd", null, ((l.usage && l.usage.input) || 0).toLocaleString("de-DE") + " Eingabe · " + ((l.usage && l.usage.output) || 0).toLocaleString("de-DE") + " Ausgabe"), h("dt", null, "Kosten"), h("dd", null, fmtUsd(l.cost)), l.stop ? [h("dt", null, "Abschluss"), h("dd", null, l.stop)] : null),
+      h("dt", null, "Tokens"), h("dd", null, ((l.usage && l.usage.input) || 0).toLocaleString("de-DE") + " Eingabe · " + ((l.usage && l.usage.output) || 0).toLocaleString("de-DE") + " Ausgabe" + (l.maxTokens ? " · Obergrenze " + l.maxTokens.toLocaleString("de-DE") : "")), h("dt", null, "Kosten"), h("dd", null, fmtUsd(l.cost)), l.stop ? [h("dt", null, "Abschluss"), h("dd", null, l.stop)] : null,
+      h("dt", null, "Dauer"), h("dd", null, (Math.round((l.ms || 0) / 100) / 10).toLocaleString("de-DE") + " s"), h("dt", null, "Seite verborgen"), h("dd", null, l.hidden ? "ja (Bildschirmsperre oder App-Wechsel während des Aufrufs)" : "nein"), l.code ? [h("dt", null, "Fehlercode"), h("dd", null, l.code)] : null),
     h("div", null, h("div", { class: "label" }, "Prompt"), pre(trunc(l.prompt, 60000))),
     h("div", null, h("div", { class: "label" }, l.error ? "Fehler" : "Antwort"), pre(l.error || trunc(l.response, 60000)))),
     () => [btn("Zurück zur Liste", () => showLog("ai"), { kind: "ghost" }), btn("Prompt kopieren", () => copyText(l.prompt || ""), { size: "sm", icon: "copy" })]);
@@ -4826,8 +4913,8 @@ async function reviewCore(slot, tier, signal, update) {
   update((second ? "Der Zweitgutachter (" : "Der Gutachter (") + modelInfo(model).name + ") liest das Manuskript. Das dauert meist ein bis drei Minuten.");
   const legend = [...allCitedKeys()].map(recByKey).filter(Boolean).map((r) => r.key + " = " + citeLabel(r) + " (" + r.year + "), " + trunc(r.title, 120) + (r.extraction ? " [" + trunc(r.extraction.design, 60) + (r.extraction.rigour ? ", rigour " + r.extraction.rigour + "/5" : "") + "]" : "")).join("\n");
   const ms = ((p.ms && p.ms.abstract) ? "ABSTRACT\n" + p.ms.abstract + "\n\n" : "") + msPlainText(true);
-  const r = await ai(promptReview(p, ms, legend), { task: "review", tierOverride: tier === "second" ? "second" : null, json: true, signal });
-  S.review[slot] = { verdict_de: str(r.verdict_de), recommendation: str(r.recommendation) || "major revision", at: nowISO(), model, modelName: modelInfo(model).name,
+  const r = await ai(promptReview(p, ms, legend), { task: "review", tierOverride: tier === "second" ? "second" : null, json: true, signal, partialOnFail: true });
+  S.review[slot] = { verdict_de: str(r.verdict_de), recommendation: str(r.recommendation) || "major revision", at: nowISO(), model, modelName: modelInfo(model).name, partial: !!r._partial,
     issues: arr(r.issues).map((x, i) => ({ id: (second ? "h" : "g") + i, severity: x.severity === "major" ? "major" : "minor", section: str(x.section), clear: typeof x.clear === "boolean" ? x.clear : null, issue_de: str(x.issue_de), suggestion_de: str(x.suggestion_de), quote: str(x.quote), selected: x.severity === "major" && x.clear !== false, done: false })) };
   logEvent((second ? "Zweitgutachten" : "Kritisches Gutachten") + " erstellt (" + modelInfo(model).name + ", " + S.review[slot].recommendation + ")");
   await Store.save(P.part(p.id, "review"), S.review);
@@ -5432,7 +5519,7 @@ function promptReporting(p, cl) {
 async function reportingAuditCore({ signal, update }) {
   const p = S.project; const key = reportingChecklistFor(p); if (!key) return; const cl = REPORTING[key];
   update("Prüfung gegen " + cl.name + " …");
-  const res = arr(await ai(promptReporting(p, cl), { task: "reporting", json: true, signal }));
+  const res = arr(await ai(promptReporting(p, cl), { task: "reporting", json: true, signal, partialOnFail: true }));
   const ms = ((p.ms && p.ms.abstract) || "") + "\n" + msPlainText(true);
   S.review.reporting = { name: cl.name, at: nowISO(), inputSig: sigManuscript(), items: cl.items.map(([id, label]) => {
     const x = res.find((y) => str(y.item).trim() === id) || {}; let st = ["reported", "partial", "not reported", "not applicable"].includes(x.status) ? x.status : "not reported"; let note = str(x.note_de);
@@ -5467,7 +5554,9 @@ const REVIEW_MODES = {
 const SEV = { critical: ["kritisch", "bad"], major: ["gravierend", "bad"], minor: ["gering", "warn"], optional: ["optional", ""] };
 const sevChip = (s) => { const [l, k] = SEV[s] || SEV.minor; return chip(l, k); };
 function reviewerModel(role) { const s = S.settings; const m = (s.reviewModels || {})[role]; return m || (role === "B" && s.modelSecond ? s.modelSecond : routeModel("review").model || s.modelWrite); }
-function reviewLegend() { return [...allCitedKeys()].map(recByKey).filter(Boolean).map((r) => r.key + " = " + citeLabel(r) + " (" + r.year + "), " + trunc(r.title, 120) + (r.extraction ? " [" + trunc(r.extraction.design, 60) + (r.appraisal && r.appraisal.overall ? "; " + r.appraisal.tool + ": " + r.appraisal.overall : r.extraction.rigour ? ", rigour " + r.extraction.rigour + "/5" : "") + "]" : "")).join("\n"); }
+const legendLine = (r) => r.key + " = " + citeLabel(r) + " (" + r.year + "), " + trunc(r.title, 120) + (r.extraction ? " [" + trunc(r.extraction.design, 60) + (r.appraisal && r.appraisal.overall ? "; " + r.appraisal.tool + ": " + r.appraisal.overall : r.extraction.rigour ? ", rigour " + r.extraction.rigour + "/5" : "") + "]" : "");
+function reviewLegend() { return [...allCitedKeys()].map(recByKey).filter(Boolean).map(legendLine).join("\n"); }
+function legendFor(keys) { return [...keys].map(recByKey).filter(Boolean).map(legendLine).join("\n"); }
 /* identical for all reviewers, so it is sent as a cached prompt prefix */
 function reviewPrefix(p) {
   const ms = ((p.ms && p.ms.abstract) ? "ABSTRACT\n" + p.ms.abstract + "\n\n" : "") + msPlainText(true);
@@ -5479,17 +5568,178 @@ function reviewPrefix(p) {
     "LENGTH: The main text has " + msWordStats().total + " words; the binding target is " + targetWords(p) + " words. The revision must not lengthen the manuscript.",
     "MANUSCRIPT:\n<<<\n" + trunc(ms, 150000) + "\n>>>"].filter(Boolean).join("\n\n");
 }
-function promptReviewer(p, role, mode) {
+const REVIEW_MODE_EN = { single: "comprehensive assessment of argument, evidence and presentation in one review", developmental: "conceptual and argumentative improvement", scientific: "methodological and evidence-based assessment", submission: "comprehensive final assessment including reporting transparency and journal requirements" };
+const REVIEW_OUTPUT_RULES = "OUTPUT LIMITS: \"issue_de\" at most 40 words, \"rationale_de\" at most 30 words, \"suggestion_de\" at most 40 words, \"quote\" at most 20 words copied verbatim from the manuscript. Return compact JSON on a single line, without indentation and without blank lines.";
+const REVIEW_SEVERITY_RULE = "severity: \"critical\" (invalidates a central conclusion), \"major\", \"minor\" or \"optional\". \"clear\": true if a competent author could hardly dispute the point, false if it is a matter of judgement.";
+function reviewScopeClause(p, mode) {
+  return mode !== "submission" && !p.describeWorkflow ? "OUT OF SCOPE: The manuscript is a working draft; the author documents the search procedure and the division of labour separately. Do not raise as an issue how many databases were searched, that sources were assessed from abstracts, that screening or extraction were supported by software or artificial intelligence, or that a second human reviewer is not described." : mode === "submission" ? "This is the final review before submission. Methodological transparency is in scope: if the manuscript does not report how the search, selection, data extraction or appraisal were done, or who did them, raise it." : "";
+}
+function reviewerIntro(p, role, mode) {
   const R = REVIEWERS[role];
-  const scope = mode !== "submission" && !p.describeWorkflow ? "OUT OF SCOPE: The manuscript is a working draft; the author documents the search procedure and the division of labour separately. Do not raise as an issue how many databases were searched, that sources were assessed from abstracts, that screening or extraction were supported by software or artificial intelligence, or that a second human reviewer is not described." : mode === "submission" ? "This is the final review before submission. Methodological transparency is in scope: if the manuscript does not report how the search, selection, data extraction or appraisal were done, or who did them, raise it." : "";
-  return [
-    "You are " + R.en + " for " + (p.journal || "a peer-reviewed journal") + ": a senior academic with a high h-index who writes rigorous, direct and specific reviews. " + (role === "X" ? "You are the only reviewer: cover every aspect named below and order the issues by their importance for the manuscript." : "Work independently; other reviewers assess other aspects."),
+  return ["You are " + R.en + " for " + (p.journal || "a peer-reviewed journal") + ": a senior academic with a high h-index who writes rigorous, direct and specific reviews. " + (role === "X" ? "You are the only reviewer: cover every aspect named below and order the issues by their importance for the manuscript." : "Work independently; other reviewers assess other aspects."),
     "YOUR FOCUS: " + R.focus(p) + ". Raise issues only within your focus.",
-    "REVIEW MODE: " + REVIEW_MODES[mode].de + " (" + { single: "comprehensive assessment of argument, evidence and presentation in one review", developmental: "conceptual and argumentative improvement", scientific: "methodological and evidence-based assessment", submission: "comprehensive final assessment including reporting transparency and journal requirements" }[mode] + ").",
-    scope,
-    "Each issue must name the affected section with its exact heading, quote the affected passage verbatim (max 25 words) where one exists, give the scientific or editorial rationale, and a concrete revision that does not lengthen the manuscript (name what can be cut where new content is indispensable). Where a reporting criterion or evidence standard applies, name it in \"criterion\". No generic feedback. severity: \"critical\" (invalidates a central conclusion), \"major\", \"minor\" or \"optional\". \"clear\": true if a competent author could hardly dispute the point, false if it is a matter of judgement. At most 10 issues, most consequential first; each text at most 60 words. Write in German.",
-    'Reply with only JSON: {"verdict_de": string (max 120 words), "recommendation": "accept"|"minor revision"|"major revision"|"reject", "issues": [{"severity": "critical"|"major"|"minor"|"optional", "clear": boolean, "section": string, "quote": string, "issue_de": string, "rationale_de": string, "suggestion_de": string, "criterion": string}]}',
+    "REVIEW MODE: " + REVIEW_MODES[mode].de + " (" + REVIEW_MODE_EN[mode] + ")."].join("\n\n");
+}
+/* option "Ganzes Manuskript in einem Aufruf" (behaviour of version 2.4, with the compact output of 2.5) */
+function promptReviewer(p, role, mode) {
+  return [reviewerIntro(p, role, mode), reviewScopeClause(p, mode),
+    "Each issue must name the affected section with its exact heading, quote the affected passage verbatim where one exists, give the scientific or editorial rationale, and a concrete revision that does not lengthen the manuscript (name what can be cut where new content is indispensable). Where a reporting criterion or evidence standard applies, name it in \"criterion\". No generic feedback. " + REVIEW_SEVERITY_RULE + " At most 10 issues, most consequential first. Write in German.",
+    REVIEW_OUTPUT_RULES,
+    'Reply with only JSON: {"verdict_de": string (max 80 words), "recommendation": "accept"|"minor revision"|"major revision"|"reject", "issues": [{"severity": "critical"|"major"|"minor"|"optional", "clear": boolean, "section": string, "quote": string, "issue_de": string, "rationale_de": string, "suggestion_de": string, "criterion": string}]}',
   ].filter(Boolean).join("\n\n");
+}
+/* ---- v2.5: section-wise review. Every reviewer reads each section separately (small calls that rarely break off), then the
+   manuscript as a whole from a compact map. Each finished part is saved at once; a restart only runs the open parts. ---- */
+const REVIEW_SCOPES = { sections: "Abschnittsweise (empfohlen)", whole: "Ganzes Manuskript in einem Aufruf" };
+const SEC_ROLES = { opening: "Einleitung", body: "Hauptteil", methods: "Methodik", discussion: "Diskussion", conclusion: "Schluss", lead_in: "Überleitung" };
+const METHODS_HEAD_RE = /method|methodik|methode|vorgehen|suchstrategie/i;
+const secText = (s) => (s && S.sections[s.id] && S.sections[s.id].text) || "";
+const isWritable = (s) => !!s && !s.headingOnly && !s.refs && !s.aux && !s.fill;
+/* role of a section: stored role, otherwise derived from its position, its subsections and its heading */
+function secRole(p, s) {
+  if (s && SEC_ROLES[s.role]) return s.role;
+  const O = (p && p.outline) || []; const W = O.filter(isWritable);
+  if (!s || !W.length) return "body";
+  if (W[0].id === s.id) return "opening";
+  if (W.length > 1 && W[W.length - 1].id === s.id) return "conclusion";
+  const i = O.findIndex((x) => x.id === s.id);
+  if ((s.level || 1) === 1 && i >= 0 && O[i + 1] && O[i + 1].level === 2) return "lead_in";
+  if (METHODS_HEAD_RE.test(s.heading || "")) return "methods";
+  return "body";
+}
+function reviewSections(p) { return (p.outline || []).filter((s) => isWritable(s) && secText(s).trim()); }
+function reviewOutlineLines(p) {
+  return (p.outline || []).filter((s) => !s.refs && !s.aux).map((s) => (s.level === 2 ? "  " : "") + "- " + s.heading + (s.headingOnly ? " [heading only]" : " [role: " + secRole(p, s) + (s.fn ? "; function: " + s.fn : "") + "; " + words(secText(s)) + " words]")).join("\n");
+}
+/* identical for all reviewers and parts of one run, so it is sent as a cached prompt prefix */
+function reviewSharedPrefix(p, mode) {
+  const arg = (p.synthesis && p.synthesis.argument) || null;
+  return [ctxBlock(p), genreBlock(p),
+    arg ? "THE AUTHOR'S APPROVED ARGUMENT PLAN (judge whether the manuscript delivers it; do not take it as evidence):\n" + argumentPlanText(arg) : "",
+    "OUTLINE OF THE MANUSCRIPT (heading, role and argumentative function of each section):\n" + reviewOutlineLines(p),
+    "LENGTH: The main text has " + msWordStats().total + " words; the binding target is " + targetWords(p) + " words. The revision must not lengthen the manuscript.",
+    reviewScopeClause(p, mode), REVIEW_OUTPUT_RULES].filter(Boolean).join("\n\n");
+}
+function promptReviewSection(p, role, mode, sec) {
+  const O = reviewSections(p); const i = O.findIndex((x) => x.id === sec.id); const text = secText(sec);
+  const prev = i > 0 ? O[i - 1] : null; const next = i >= 0 && i < O.length - 1 ? O[i + 1] : null;
+  const pp = prev ? parasOf(secText(prev)) : []; const np = next ? parasOf(secText(next)) : []; const keys = keysInText(text);
+  return [reviewerIntro(p, role, mode),
+    "REVIEW SCOPE: ONE SECTION. You review only the section below; separate calls cover the other sections and the manuscript as a whole. Judge the section against its role and function in the outline. Raise only issues located in this section; do not comment on the title, the abstract or the overall structure.",
+    "SECTION UNDER REVIEW: " + sec.heading + " [role: " + secRole(p, sec) + (sec.fn ? "; function: " + sec.fn : "") + "; " + words(text) + " words" + (sec.target_words ? ", target " + sec.target_words : "") + "]",
+    prev && pp.length ? "END OF THE PRECEDING SECTION \"" + prev.heading + "\" (context only, do not review):\n" + trunc(pp[pp.length - 1], 1200) : "This is the first section of the manuscript.",
+    "SECTION TEXT:\n<<<\n" + text + "\n>>>",
+    next && np.length ? "START OF THE FOLLOWING SECTION \"" + next.heading + "\" (context only, do not review):\n" + trunc(np[0], 1000) : "This is the last section of the manuscript.",
+    keys.size ? "SOURCE LEGEND (keys cited in this section):\n" + legendFor(keys) : "",
+    "Each issue must quote the affected passage verbatim where one exists, give the scientific or editorial rationale and a concrete revision that does not lengthen the manuscript. Where a reporting criterion or evidence standard applies, name it in \"criterion\". No generic feedback; if the section has no substantive problem within your focus, return an empty list. " + REVIEW_SEVERITY_RULE + " At most 4 issues, most consequential first. Write in German.",
+    'Reply with only JSON: {"issues": [{"severity": "critical"|"major"|"minor"|"optional", "clear": boolean, "quote": string, "issue_de": string, "rationale_de": string, "suggestion_de": string, "criterion": string}]}',
+  ].filter(Boolean).join("\n\n");
+}
+/* compact map for the global pass: title, abstract, all headings with role, function and length, opening and conclusion in full,
+   first and last paragraph of every other section */
+function reviewMap(p) {
+  const L = ["TITLE: " + ((p.ms && p.ms.title) || p.title || "")];
+  if (p.ms && p.ms.abstract) L.push("ABSTRACT:\n" + p.ms.abstract);
+  for (const s of p.outline || []) {
+    if (s.refs || s.aux) continue;
+    const t = secText(s); const role = s.headingOnly ? "" : secRole(p, s);
+    const head = (s.level === 2 ? "### " : "## ") + s.heading + (s.headingOnly ? " [heading only]" : " [role: " + role + (s.fn ? "; function: " + s.fn : "") + "; " + words(t) + " words]");
+    if (s.headingOnly) { L.push(head); continue; }
+    if (!t.trim()) { L.push(head + "\n(not yet written)"); continue; }
+    const ps = parasOf(t);
+    if (role === "opening" || role === "conclusion" || ps.length <= 2) L.push(head + "\n" + ps.join("\n\n"));
+    else L.push(head + "\n" + ps[0] + "\n[… " + (ps.length - 2) + " paragraph" + (ps.length - 2 > 1 ? "s" : "") + " omitted …]\n" + ps[ps.length - 1]);
+  }
+  return L.join("\n\n");
+}
+/* extension point for structure and reference checks of the global pass (parts 2 and 4) */
+function reviewExtraGlobal(p, role) { return ""; }
+function promptReviewGlobal(p, role, mode) {
+  const map = reviewMap(p); const keys = keysInText(map);
+  return [reviewerIntro(p, role, mode),
+    "REVIEW SCOPE: MANUSCRIPT MAP. Separate calls review every section in detail. You assess the manuscript as a whole from the map below: title, abstract, all headings with role, function and length, the opening and the concluding section in full, and the first and last paragraph of every other section. Raise only macro issues: the line of argument across sections, whether the opening states a question and an aim that the conclusion answers, the fit of structure and proportions with the article type, missing or redundant sections, and the fit with the target journal. Do not raise local wording issues.",
+    journalBlock(p), reviewExtraGlobal(p, role),
+    "MANUSCRIPT MAP:\n<<<\n" + map + "\n>>>",
+    keys.size ? "SOURCE LEGEND (keys cited in the map):\n" + legendFor(keys) : "",
+    "Each issue must name the affected section with its exact heading (\"allgemein\" for the manuscript as a whole), quote the affected passage verbatim where one exists, give the rationale and a concrete revision that does not lengthen the manuscript. " + REVIEW_SEVERITY_RULE + " At most 6 issues, most consequential first. \"verdict_de\" at most 80 words. Write in German.",
+    'Reply with only JSON: {"verdict_de": string, "recommendation": "accept"|"minor revision"|"major revision"|"reject", "issues": [{"severity": "critical"|"major"|"minor"|"optional", "clear": boolean, "section": string, "quote": string, "issue_de": string, "rationale_de": string, "suggestion_de": string, "criterion": string}]}',
+  ].filter(Boolean).join("\n\n");
+}
+/* ---- merging without a model call ---- */
+const SEV_ORD = { critical: 0, major: 1, minor: 2, optional: 3 };
+const normQ = (q) => String(q || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+function quotesOverlap(a, b) {
+  const A = normQ(a), B = normQ(b); if (!A || !B) return false;
+  const wa = A.split(" "), wb = B.split(" ");
+  if (wa.length < 4 || wb.length < 4) return A === B;
+  if (A.includes(B) || B.includes(A)) return true;
+  const g = new Set(); for (let i = 0; i + 4 <= wa.length; i++) g.add(wa.slice(i, i + 4).join(" "));
+  for (let i = 0; i + 4 <= wb.length; i++) if (g.has(wb.slice(i, i + 4).join(" "))) return true;
+  return false;
+}
+const normHead = (x) => normTitle(String(x || "").replace(/^\s*\d+(\.\d+)*\.?\s+/, ""));
+/* points about the same section with an overlapping quote become one point; the more severe judgement and both texts are kept */
+function mergeIssues(list, max = 12) {
+  const out = [];
+  for (const x of list) {
+    const m = out.find((y) => normHead(y.section) === normHead(x.section) && quotesOverlap(y.quote, x.quote));
+    if (!m) { out.push(Object.assign({}, x, { parts: x.part ? [x.part] : [] })); continue; }
+    const [hi, lo] = SEV_ORD[x.severity] < SEV_ORD[m.severity] ? [x, Object.assign({}, m)] : [Object.assign({}, m), x];
+    const join = (a, b) => !b || normQ(a).includes(normQ(b)) ? a : !a ? b : a + " Ergänzend: " + b;
+    Object.assign(m, { severity: hi.severity, clear: hi.clear === true || lo.clear === true ? true : hi.clear, issue_de: join(hi.issue_de, lo.issue_de), rationale_de: join(hi.rationale_de, lo.rationale_de), suggestion_de: join(hi.suggestion_de, lo.suggestion_de),
+      quote: normQ(lo.quote).length > normQ(hi.quote).length ? lo.quote : hi.quote, criterion: [...new Set([hi.criterion, lo.criterion].filter(Boolean))].join("; "), parts: [...new Set([...(m.parts || []), x.part].filter(Boolean))] });
+  }
+  return out.map((x, i) => [x, i]).sort((a, b) => SEV_ORD[a[0].severity] - SEV_ORD[b[0].severity] || a[1] - b[1]).map((a) => a[0]).slice(0, max);
+}
+const PART_DONE = new Set(["done", "partial"]);
+const partPending = (x) => !x || ["failed", "interrupted", "retry", "running"].includes(x.status);
+function partRecord(id, sec, r, model) {
+  const max = id === "global" ? 6 : id === "whole" ? 12 : 4;
+  const issues = arr(r.issues).slice(0, max).map((x) => ({ severity: normSev(str(x.severity)), clear: typeof x.clear === "boolean" ? x.clear : null, section: sec ? sec.heading : str(x.section), quote: str(x.quote), issue_de: str(x.issue_de), rationale_de: str(x.rationale_de), suggestion_de: str(x.suggestion_de), criterion: str(x.criterion), part: id })).filter((x) => x.issue_de);
+  const rec = { status: r._partial ? "partial" : "done", at: nowISO(), model, issues };
+  if (r._partial) rec.code = "invalid_json";
+  if (id === "global" || id === "whole") { rec.verdict_de = str(r.verdict_de); rec.recommendation = str(r.recommendation) || "major revision"; }
+  return rec;
+}
+/* builds the reviewer record (as in version 2.4) from its saved parts */
+function mergeRole(P, role) {
+  const g = P.reviewers[role]; const parts = g.parts || {}; const ids = P.partIds || [];
+  const gl = parts.global || parts.whole;
+  const list = [...((gl && gl.issues) || []), ...ids.filter((id) => id !== "global" && id !== "whole").flatMap((id) => (parts[id] && parts[id].issues) || [])];
+  const done = ids.filter((id) => parts[id] && PART_DONE.has(parts[id].status));
+  const errs = ids.map((id) => parts[id]).filter((x) => x && !PART_DONE.has(x.status) && x.error);
+  Object.assign(g, { issues: mergeIssues(list).map((x, n) => Object.assign(x, { id: role + (n + 1), role })), verdict_de: (gl && gl.verdict_de) || "", recommendation: (gl && gl.recommendation) || "major revision",
+    doneParts: done.length, totalParts: ids.length, partial: done.length < ids.length || ids.some((id) => parts[id] && parts[id].status === "partial"), failed: done.length === 0, error: errs.length ? errs[errs.length - 1].error : "" });
+  return g;
+}
+/* converts a panel of version 2.4 (one call per reviewer) into the part structure; results stay unchanged */
+function upgradePanel(P) {
+  if (!P || P.partIds) return P;
+  P.scope = P.scope || "whole"; P.partIds = ["whole"]; P.notices = P.notices || [];
+  for (const g of Object.values(P.reviewers || {})) {
+    if (g.parts) continue;
+    g.parts = { whole: g.failed ? { status: "failed", at: g.at, model: g.model, error: g.error || "", code: "" } : { status: g.partial ? "partial" : "done", at: g.at, model: g.model, verdict_de: g.verdict_de, recommendation: g.recommendation, issues: (g.issues || []).map((x) => Object.assign({ part: "whole" }, x)) } };
+    g.doneParts = g.failed ? 0 : 1; g.totalParts = 1;
+  }
+  return P;
+}
+/* German diagnosis of a failed or interrupted part, shown in the panel */
+function reviewDiag(code, hidden) {
+  if (code === "http_429") return "Ratenlimit des API-Kontos erreicht. Die Gutachten laufen jetzt nacheinander.";
+  if (NET_CODES.has(code) || code === "interrupted" || hidden) return "Verbindung unterbrochen, meist durch Bildschirmsperre oder App-Wechsel. Die Begutachtung wird fortgesetzt, sobald die App wieder sichtbar ist.";
+  if (/^http_5\d\d$/.test(code)) return "Der Anbieter ist überlastet. Neuer Versuch folgt automatisch.";
+  if (code === "invalid_json" || code === "empty_completion") return "Die Antwort war unvollständig. Vollständige Punkte sind übernommen, der Rest wird wiederholt.";
+  if (code === "quota") return "Das Guthaben oder Kontingent des API-Kontos ist aufgebraucht. Lade es auf oder wähle unter Einstellungen ein anderes Modell; danach „Fortsetzen“.";
+  if (code === "budget") return "Das Kostenbudget dieses Projekts ist aufgebraucht. Erhöhe es unter „Projekt bearbeiten“; danach „Fortsetzen“.";
+  if (code === "budget_insufficient") return "Das verbleibende Projektbudget reicht für den nächsten Teil nicht aus. Erhöhe es unter „Projekt bearbeiten“; danach „Fortsetzen“.";
+  return "";
+}
+const FATAL_CODES = new Set(["budget", "budget_insufficient", "quota", "no_key", "no_model", "http_401", "http_403", "prompt_too_large"]);
+function reviewProgressText(P) {
+  if (!P || !P.partIds) return "";
+  const rs = Object.values(P.reviewers || {}); const total = P.partIds.length * Math.max(1, rs.length);
+  const done = rs.reduce((a, g) => a + P.partIds.filter((id) => g.parts && g.parts[id] && PART_DONE.has(g.parts[id].status)).length, 0);
+  return "Begutachtung: " + done + " von " + total + " Teilen fertig" + (done < total ? ", " + (total - done) + " offen" : "");
 }
 function promptEditor(p, P) {
   const issues = Object.entries(P.reviewers).flatMap(([role, r]) => r.issues.map((x) => x.id + " | " + role + " | " + x.severity + (x.clear === false ? " (judgement)" : "") + " | " + x.section + " | " + x.issue_de + (x.suggestion_de ? " → " + x.suggestion_de : "") + (x.quote ? " | quote: \"" + x.quote + "\"" : "")));
@@ -5502,7 +5752,6 @@ function promptEditor(p, P) {
   ].filter(Boolean).join("\n\n");
 }
 const normSev = (s) => SEV[s] ? s : s === "major" ? "major" : "minor";
-function doReviewPanel(mode) { run("Begutachtung", (ctx) => reviewPanelCore(ctx, mode), { kind: "review", deps: ["manuscript"] }); }
 function reviewerRecord(role, model, r) {
   return { at: nowISO(), model, modelName: modelInfo(model).name, verdict_de: str(r.verdict_de), recommendation: str(r.recommendation) || "major revision", partial: !!r._partial,
     issues: arr(r.issues).slice(0, 12).map((x, n) => ({ id: role + (n + 1), role, severity: normSev(str(x.severity)), clear: typeof x.clear === "boolean" ? x.clear : null, section: str(x.section), quote: str(x.quote), issue_de: str(x.issue_de), rationale_de: str(x.rationale_de), suggestion_de: str(x.suggestion_de), criterion: str(x.criterion) })).filter((x) => x.issue_de) };
@@ -5515,34 +5764,80 @@ function directPlan(P, note) {
   return { at: nowISO(), model: "", direct: true, summary_de: note || g0.verdict_de || "", recommendation: g0.recommendation || "major revision", conflicts: [], do_not_change: [],
     plan: all.map((x, n) => ({ id: "E" + (n + 1), from: [x.id], priority: n + 1, severity: x.severity, clear: x.clear, section: x.section, quote: x.quote, issue_de: x.issue_de, suggestion_de: x.suggestion_de, selected: (x.severity === "critical" || x.severity === "major") && x.clear !== false, done: false })) };
 }
-/* Reviewers run in parallel. Every finished review is saved at once; an incomplete answer is kept with all complete points;
-   if one reviewer fails, the review is built from the others, so a review is always produced when at least one succeeds. */
-async function reviewPanelCore({ signal, update }, modeArg) {
-  const p = S.project; const rv = S.review; const mode = modeArg || (rv.panel && rv.panel.mode) || modeOf(p).review;
+/* Reviewers run in parallel (setting: at most 1 to 3 calls at once; after the first rate limit of a run only one). Every finished
+   part is saved at once; an incomplete answer is kept with all complete points and retried once; a part that broke off is marked
+   "unterbrochen" and continued later. The review is built from the parts without a further model call. */
+function doReviewPanel(mode, scope) { run("Begutachtung", (ctx) => reviewPanelCore(ctx, mode, scope), { kind: "review", deps: ["manuscript"] }); }
+async function reviewPanelCore({ signal, update }, modeArg, scopeArg) {
+  const p = S.project; const rv = S.review; if (rv.panel) upgradePanel(rv.panel);
+  const mode = modeArg || (rv.panel && rv.panel.mode) || modeOf(p).review;
+  const scope = scopeArg || (rv.panel && rv.panel.mode === mode && rv.panel.scope) || S.settings.reviewScope || "sections";
   const roles = REVIEW_MODES[mode].roles; const sig = sigManuscript();
-  if (!rv.panel || rv.panel.inputSig !== sig || rv.panel.mode !== mode) {
+  if (!rv.panel || rv.panel.inputSig !== sig || rv.panel.mode !== mode || rv.panel.scope !== scope) {
     if (rv.panel && rv.panel.editor) rv.panelHistory = [Object.assign({}, rv.panel, { archivedAt: nowISO() }), ...(rv.panelHistory || [])].slice(0, 5);
-    rv.panel = { mode, at: nowISO(), inputSig: sig, reviewers: {}, editor: null }; rv.autoRounds = 0;
+    rv.panel = { mode, scope, at: nowISO(), inputSig: sig, reviewers: {}, editor: null, notices: [], partIds: scope === "whole" ? ["whole"] : [...reviewSections(p).map((s) => s.id), "global"] }; rv.autoRounds = 0;
   }
-  const P = rv.panel; const prefix = reviewPrefix(p);
-  const todo = roles.filter((r) => !P.reviewers[r] || P.reviewers[r].failed);
-  if (todo.length) P.editor = null;
-  let done = roles.length - todo.length;
-  const say = () => update((todo.length > 1 ? todo.length + " Gutachter lesen parallel das Manuskript" : REVIEWERS[todo[0]].de + " liest das Manuskript") + " (" + done + " von " + roles.length + " fertig)", done / (roles.length + 1));
-  if (todo.length) say();
-  await Promise.all(todo.map(async (role) => {
-    const model = reviewerModel(role);
-    try { P.reviewers[role] = reviewerRecord(role, model, await ai(prefix + "\n\n" + promptReviewer(p, role, mode), { task: "review", json: true, signal, model, partialOnFail: true })); }
-    catch (e) { if (e && e.code === "cancelled") throw e; P.reviewers[role] = { failed: true, error: errText(e), at: nowISO(), model, modelName: modelInfo(model).name, issues: [] }; }
-    done++; await Store.save(P_REVIEW(), rv); say();
-    const g = P.reviewers[role]; logEvent(REVIEWERS[role].de + ": " + (g.failed ? "fehlgeschlagen (" + g.error + ")" : g.issues.length + " Punkte" + (g.partial ? ", unvollständig gespeichert" : "")));
-  }));
+  const P = rv.panel; P.notices = P.notices || [];
+  if (!P.partIds.length || (P.partIds.length === 1 && P.partIds[0] === "global")) throw new Error("Es gibt noch keinen geschriebenen Abschnitt, der begutachtet werden kann.");
+  const secById = new Map(reviewSections(p).map((s) => [s.id, s]));
+  for (const role of roles) { const model = reviewerModel(role); const g = P.reviewers[role] || (P.reviewers[role] = { at: nowISO(), model, modelName: modelInfo(model).name, verdict_de: "", recommendation: "major revision", issues: [], parts: {} }); g.parts = g.parts || {}; }
+  const pend = Object.fromEntries(roles.map((r) => [r, P.partIds.filter((id) => partPending(P.reviewers[r].parts[id]))]));
+  const phase1 = roles.filter((r) => pend[r].length).map((r) => [r, pend[r][0]]);
+  const phase2 = []; for (let k = 1; k < Math.max(0, ...roles.map((r) => pend[r].length)); k++) for (const r of roles) if (pend[r][k]) phase2.push([r, pend[r][k]]);
+  const total = roles.length * P.partIds.length;
+  const doneCount = () => roles.reduce((a, r) => a + P.partIds.filter((id) => { const x = P.reviewers[r].parts[id]; return x && PART_DONE.has(x.status); }).length, 0);
+  if (phase1.length) P.editor = null;
+  const limit = Math.min(3, Math.max(1, Number(S.settings.reviewConcurrency) || 2)); const rl0 = RL.hits;
+  const getLimit = () => {
+    if (RL.hits > rl0) { if (!P.rlNoted) { P.rlNoted = true; P.notices = [...P.notices, { code: "http_429", at: nowISO(), text: reviewDiag("http_429") }]; logEvent("Ratenlimit des API-Kontos erreicht: die Gutachten laufen jetzt nacheinander"); render(); } return 1; }
+    return limit;
+  };
+  P.rlNoted = false;
+  const say = () => update(reviewProgressText(P) + (scope === "whole" ? "" : " (je Gutachter " + P.partIds.length + " Teile: " + (P.partIds.length - 1) + " Abschnitte und ein Gesamtdurchgang)") + (getLimit() === 1 && roles.length > 1 ? ". Die Gutachten laufen nacheinander." : ""), doneCount() / (total + 1));
+  if (phase1.length) say();
+  const prefix = scope === "whole" ? reviewPrefix(p) : reviewSharedPrefix(p, mode);
+  const runPart = async ([role, id]) => {
+    const g = P.reviewers[role]; const model = reviewerModel(role); g.model = model; g.modelName = modelInfo(model).name;
+    const sec = secById.get(id) || null; const task = id === "whole" ? "review" : id === "global" ? "review_global" : "review_section";
+    const before = g.parts[id]; let kept = before && (before.issues || []).length ? before : null;
+    if (id !== "whole" && id !== "global" && !sec) { g.parts[id] = { status: "done", at: nowISO(), model, issues: [] }; return; }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      g.parts[id] = Object.assign({}, kept || {}, { status: "running", at: nowISO() });
+      try {
+        const body = id === "whole" ? promptReviewer(p, role, mode) : id === "global" ? promptReviewGlobal(p, role, mode) : promptReviewSection(p, role, mode, sec);
+        const r = await ai(body, { task, json: true, signal, model, partialOnFail: true, cachePrefix: prefix, capFixed: id !== "whole",
+          onInterrupt: (e) => { g.parts[id] = Object.assign({}, kept || {}, { status: "interrupted", code: (e && e.code) || "stream_error", hidden: true, error: errText(e), at: nowISO() }); render(); } });
+        const rec = partRecord(id, sec, r, model);
+        if (rec.status === "partial" && kept && (kept.issues || []).length > rec.issues.length) rec.issues = kept.issues;
+        g.parts[id] = rec;
+        if (rec.status === "partial" && attempt === 0) { kept = rec; continue; }
+        break;
+      } catch (e) {
+        if (e && e.code === "cancelled") { if (before) g.parts[id] = before; else delete g.parts[id]; throw e; }
+        const code = (e && e.code) || "error";
+        g.parts[id] = Object.assign({}, kept || {}, { status: e && e.interrupted ? "interrupted" : "failed", code, error: errText(e), hidden: !!(e && e.hidden), at: nowISO(), model });
+        if (FATAL_CODES.has(code)) { mergeRole(P, role); await Store.save(P_REVIEW(), rv); throw e; }
+        if ((code === "invalid_json" || code === "empty_completion") && attempt === 0) continue;
+        break;
+      }
+    }
+    mergeRole(P, role); await Store.save(P_REVIEW(), rv); say(); render();
+    const x = g.parts[id]; const lab = id === "whole" ? "" : id === "global" ? ", Gesamtdurchgang" : ", " + trunc(sec.heading, 40);
+    if (!PART_DONE.has(x.status) || x.status === "partial") logEvent(REVIEWERS[role].de + lab + ": " + (x.status === "partial" ? "unvollständig gespeichert" : (x.status === "interrupted" ? "unterbrochen" : "fehlgeschlagen") + " (" + (x.error || x.code) + ")"));
+  };
+  await dynPool(phase1, getLimit, runPart);
+  await dynPool(phase2, getLimit, runPart);
+  roles.forEach((r) => mergeRole(P, r));
+  for (const r of roles) { const g = P.reviewers[r]; if (g.doneParts) logEvent(REVIEWERS[r].de + ": " + g.issues.length + " Punkte" + (g.totalParts > 1 ? " aus " + g.doneParts + " von " + g.totalParts + " Teilen" : "") + (g.partial ? ", unvollständig" : "")); }
+  await Store.save(P_REVIEW(), rv);
+  const open = roles.reduce((a, r) => a + P.partIds.filter((id) => { const x = P.reviewers[r].parts[id]; return x && x.status === "interrupted"; }).length, 0);
+  if (open) { render(); return { interrupted: true, note: reviewProgressText(P) + ". " + reviewDiag("interrupted") }; }
   const okRoles = roles.filter((r) => P.reviewers[r] && !P.reviewers[r].failed);
-  if (!okRoles.length) throw new Error("Kein Gutachten konnte erstellt werden: " + roles.map((r) => P.reviewers[r].error).join(" · ") + " Starte die Begutachtung erneut oder wähle unter Einstellungen ein anderes Modell für die Gutachten.");
+  if (!okRoles.length) throw new Error("Kein Gutachten konnte erstellt werden: " + [...new Set(roles.map((r) => P.reviewers[r].error).filter(Boolean))].join(" · ") + " Starte die Begutachtung erneut oder wähle unter Einstellungen ein anderes Modell für die Gutachten.");
   if (!P.editor) {
     if (okRoles.length === 1) P.editor = directPlan(P);
     else {
-      update("Herausgebersynthese: Kommentare werden zusammengeführt und priorisiert …", roles.length / (roles.length + 1));
+      update("Herausgebersynthese: Kommentare werden zusammengeführt und priorisiert …", total / (total + 1));
       try {
         const r = await ai(promptEditor(p, P), { task: "editor", json: true, signal });
         const known = new Set(Object.values(P.reviewers).flatMap((x) => x.issues.map((y) => y.id)));
@@ -5561,31 +5856,53 @@ async function reviewPanelCore({ signal, update }, modeArg) {
 }
 const P_REVIEW = () => P.part(S.project.id, "review");
 function reviewPanelView(locked) {
-  const p = S.project; const rv = S.review || {}; const P0 = rv.panel; const hasText = (p.outline || []).some((s) => S.sections[s.id] && S.sections[s.id].text);
+  const p = S.project; const rv = S.review || {}; const P0 = rv.panel ? upgradePanel(rv.panel) : null; const hasText = (p.outline || []).some((s) => S.sections[s.id] && S.sections[s.id].text);
   const mode = S.reviewMode || (P0 && P0.mode) || modeOf(p).review; const roles = REVIEW_MODES[mode].roles;
-  const inChars = byteLen(msPlainText(true)) + 6000; const est = estimateJob("review", roles.length, inChars); const estE = estimateJob("editor", 1, 8000);
+  const scope = S.settings.reviewScope || "sections"; const wTotal = msWordStats().total; const nSec = reviewSections(p).length;
+  const est = scope === "whole" ? estimateJob("review", roles.length, byteLen(msPlainText(true)) + 6000) : (() => { const pre = hasText ? byteLen(reviewSharedPrefix(p, mode)) : 4000; const a = estimateJob("review_section", roles.length * Math.max(1, nSec), pre * 0.3 + byteLen(msPlainText(true)) / Math.max(1, nSec) + 3000); const b = estimateJob("review_global", roles.length, pre * 0.3 + (hasText ? byteLen(reviewMap(p)) : 4000) + 3000); return a && b ? { cost: a.cost + b.cost } : a || b; })();
+  const estE = estimateJob("editor", 1, 8000);
   const stale = P0 && P0.inputSig !== sigManuscript();
   const recC = { accept: "ok", "minor revision": "warn", "major revision": "bad", reject: "bad" };
   const plan = P0 && P0.editor ? P0.editor.plan : [];
   const issueBox = (x, selectable) => h(selectable ? "label" : "div", { class: "rec", style: selectable ? "cursor:pointer" : "" }, h("div", { class: "row", style: "flex-wrap:nowrap;align-items:flex-start" },
     selectable ? h("input", { type: "checkbox", checked: !!x.selected, style: "margin-top:3px;accent-color:var(--accent)", onchange: (e) => { x.selected = e.target.checked; saveReviewSoon(); render(); } }) : null,
-    h("div", { class: "stack-s", style: "min-width:0" }, h("div", { class: "row" }, h("span", { class: "keytag" }, x.id), sevChip(x.severity), x.clear === true ? chip("eindeutig", "acc") : x.clear === false ? chip("Ermessensfrage") : null, chip(x.section || "allgemein"), (x.from || []).length ? chip("aus " + x.from.join(", ")) : null, x.criterion ? chip(x.criterion, "acc") : null, revChip(x)),
+    h("div", { class: "stack-s", style: "min-width:0" }, h("div", { class: "row" }, h("span", { class: "keytag" }, x.id), sevChip(x.severity), x.clear === true ? chip("eindeutig", "acc") : x.clear === false ? chip("Ermessensfrage") : null, chip(x.section || "allgemein"), (x.from || []).length ? chip("aus " + x.from.join(", ")) : null, (x.parts || []).length > 1 ? chip("zusammengeführt aus " + x.parts.length + " Teilen") : null, x.criterion ? chip(x.criterion, "acc") : null, revChip(x)),
       h("div", null, x.issue_de), x.rationale_de ? h("div", { class: "small muted" }, "Begründung: " + x.rationale_de) : null, x.suggestion_de ? h("div", { class: "small muted" }, "Vorschlag: " + x.suggestion_de) : null, x.quote ? h("blockquote", { class: "q" }, x.quote) : null)));
+  const same = P0 && !stale && P0.mode === mode;
+  const pendOf = (g) => P0 && g ? (P0.partIds || []).filter((id) => partPending(g.parts && g.parts[id])) : [];
+  const headOf = (id) => id === "whole" ? "" : id === "global" ? "Gesamtdurchgang" : ((p.outline || []).find((s) => s.id === id) || {}).heading || "Abschnitt";
+  const diag = []; let retryable = false;
+  if (P0) {
+    for (const n of P0.notices || []) diag.push(n.text || reviewDiag(n.code));
+    for (const [r, g] of Object.entries(P0.reviewers)) for (const id of P0.partIds || []) {
+      const x = g.parts && g.parts[id]; if (!x || x.status === "running" || x.status === "done") continue;
+      if (x.status !== "retry") retryable = true;
+      const msg = x.status === "retry" ? "Zur Wiederholung vorgemerkt." : reviewDiag(x.code || (x.status === "partial" ? "invalid_json" : ""), x.hidden) || x.error || "Der Aufruf ist fehlgeschlagen.";
+      diag.push(REVIEWERS[r].de.split(" · ")[0] + (headOf(id) ? " · " + headOf(id) : "") + ": " + ({ interrupted: "unterbrochen", partial: "unvollständig", failed: "fehlgeschlagen", retry: "offen" }[x.status] || x.status) + ". " + msg + (x.code ? " (Fehlercode " + x.code + ")" : ""));
+    }
+  }
+  const roleChip = (r) => { const g = P0.reviewers[r]; const pend = pendOf(g); const ids = P0.partIds || []; const intr = g && ids.some((id) => g.parts && g.parts[id] && g.parts[id].status === "interrupted");
+    const dn = g ? ids.filter((id) => g.parts && g.parts[id] && PART_DONE.has(g.parts[id].status)).length : 0;
+    const txt = !g ? "offen" : ids.length > 1 && dn < ids.length ? dn + " von " + ids.length + " Teilen" + (intr ? ", unterbrochen" : "") : intr ? "unterbrochen" : g.failed ? "fehlgeschlagen" : g.issues.length + " Punkte" + (g.partial ? ", unvollständig" : "");
+    return chip(REVIEWERS[r].de.split(" · ")[0] + ": " + txt, !g || pend.length || g.partial ? "warn" : g.failed ? "bad" : "ok", { dot: true }); };
+  const label = same && P0.editor ? "Erneut begutachten" : same && !P0.editor && (P0.scope === scope || Object.keys(P0.reviewers).length) ? "Begutachtung fortsetzen" : "Begutachten";
   return panel("Begutachtung", h("div", { class: "btn-row" },
       sel(mode, Object.entries(REVIEW_MODES).map(([v, m]) => ({ v, l: m.de })), (v) => { S.reviewMode = v; render(); }, { id: "rv-mode" }),
-      btn(P0 && !stale && P0.mode === mode && P0.editor ? "Erneut begutachten" : P0 && !P0.editor && P0.mode === mode && !stale ? "Begutachtung fortsetzen" : "Begutachten", () => { if (P0 && P0.editor && !stale && P0.mode === mode) { rv.panel = null; } doReviewPanel(mode); }, { kind: P0 && P0.editor && !stale ? "" : "primary", icon: "spark", run: true, disabled: locked || !hasText, title: est ? "ca. " + fmtUsd(est.cost + (estE ? estE.cost : 0)) : "" })),
-    h("p", { class: "small muted", style: "max-width:76ch" }, REVIEW_MODES[mode].desc + (roles.length === 1 ? " " + (est ? "Geschätzte Kosten " + fmtUsd(est.cost) + "." : "") : " Die Gutachter arbeiten parallel und unabhängig voneinander" + (roles.some((r) => reviewerModel(r) !== reviewerModel(roles[0])) ? " und mit unterschiedlichen Modellen" : "") + "; danach führt ein Herausgeber ihre Kommentare zu einem priorisierten Revisionsplan zusammen. " + (est ? "Geschätzte Kosten " + fmtUsd(est.cost + (estE ? estE.cost : 0)) + "." : ""))),
+      sel(scope, Object.entries(REVIEW_SCOPES).map(([v, l]) => ({ v, l: v === "whole" ? l + (wTotal >= 2500 ? " (nur unter 2500 Wörtern empfohlen)" : "") : l })), (v) => { S.settings.reviewScope = v; saveSettingsSoon(300); render(); }, { id: "rv-scope" }),
+      btn(label, () => { if (P0 && P0.editor && !stale && P0.mode === mode) { rv.panel = null; } doReviewPanel(mode, label === "Begutachtung fortsetzen" ? undefined : scope); }, { kind: P0 && P0.editor && !stale ? "" : "primary", icon: "spark", run: true, disabled: locked || !hasText, title: est ? "ca. " + fmtUsd(est.cost + (estE ? estE.cost : 0)) : "" })),
+    h("p", { class: "small muted", style: "max-width:76ch" }, REVIEW_MODES[mode].desc + " " + (scope === "whole" ? "Jeder Gutachter liest das ganze Manuskript in einem Aufruf." : "Jeder Gutachter liest jeden der " + nSec + " Abschnitte einzeln und danach das Manuskript als Ganzes; jeder fertige Teil wird sofort gespeichert, ein Abbruch kostet daher höchstens einen Teil.") + (roles.length === 1 ? " " + (est ? "Geschätzte Kosten " + fmtUsd(est.cost) + "." : "") : " Die Gutachter arbeiten parallel und unabhängig voneinander" + (roles.some((r) => reviewerModel(r) !== reviewerModel(roles[0])) ? " und mit unterschiedlichen Modellen" : "") + "; danach führt ein Herausgeber ihre Kommentare zu einem priorisierten Revisionsplan zusammen. " + (est ? "Geschätzte Kosten " + fmtUsd(est.cost + (estE ? estE.cost : 0)) + "." : ""))),
     stale ? h("div", { class: "note warn", style: "margin-bottom:10px" }, "Das Manuskript hat sich seit dieser Begutachtung geändert. Die Punkte bleiben nutzbar; für eine aktuelle Einschätzung begutachte erneut.") : null,
     P0 ? h("div", { class: "stack" },
-      h("div", { class: "row small" }, roles.map((r) => { const g = P0.reviewers[r]; return chip(REVIEWERS[r].de.split(" · ")[0] + (!g ? ": offen" : g.failed ? ": fehlgeschlagen" : ": " + g.issues.length + " Punkte" + (g.partial ? ", unvollständig" : "")), !g || g.partial ? "warn" : g.failed ? "bad" : "ok", { dot: true, title: g && g.error ? g.error : null }); }), roles.length > 1 ? chip(P0.editor && P0.editor.direct ? "ohne Herausgebersynthese" : "Herausgeber" + (P0.editor ? ": " + plan.length + " Revisionspunkte" : ": offen"), P0.editor && !P0.editor.direct ? "ok" : "warn", { dot: true }) : null),
-      roles.some((r) => P0.reviewers[r] && (P0.reviewers[r].failed || P0.reviewers[r].partial)) ? h("div", { class: "note warn small" }, "Mindestens ein Gutachten ist unvollständig oder fehlgeschlagen. Die vorhandenen Punkte sind gespeichert und nutzbar. ", btn("Nur diese Gutachten wiederholen", () => { roles.forEach((r) => { if (P0.reviewers[r] && P0.reviewers[r].partial) P0.reviewers[r].failed = true; }); doReviewPanel(P0.mode); }, { size: "xs", run: true })) : null,
+      h("div", { class: "row small", id: "rv-chips" }, REVIEW_MODES[P0.mode].roles.map(roleChip), Object.keys(P0.reviewers).length > 1 ? chip(P0.editor && P0.editor.direct ? "ohne Herausgebersynthese" : "Herausgeber" + (P0.editor ? ": " + plan.length + " Revisionspunkte" : ": offen"), P0.editor && !P0.editor.direct ? "ok" : "warn", { dot: true }) : null),
+      diag.length ? h("div", { class: "note warn small", id: "rv-diag" }, h("b", null, "Diagnose. "), h("ul", { style: "margin:4px 0 6px;padding-left:18px" }, diag.map((t) => h("li", null, t))),
+        retryable ? h("div", null, "Die vorhandenen Punkte sind gespeichert und nutzbar. ", btn(P0.scope === "whole" ? "Nur diese Gutachten wiederholen" : "Offene Teile wiederholen", () => { for (const g of Object.values(P0.reviewers)) for (const id of P0.partIds || []) { const x = g.parts && g.parts[id]; if (x && x.status === "partial") x.status = "retry"; } doReviewPanel(P0.mode); }, { size: "xs", run: true, id: "rv-retry" })) : null) : null,
       P0.editor ? h("div", { class: "stack" },
         h("div", { class: "row" }, chip("Empfehlung: " + P0.editor.recommendation, recC[P0.editor.recommendation] || ""), h("span", { class: "small muted" }, fmtDate(P0.editor.at))),
         h("p", { style: "max-width:72ch" }, P0.editor.summary_de),
         P0.editor.conflicts.length ? h("div", { class: "note warn small" }, h("b", null, "Widersprüchliche Empfehlungen. "), h("ul", { style: "margin:4px 0 0;padding-left:18px" }, P0.editor.conflicts.map((c) => h("li", null, c.ids.join(", ") + ": " + c.description_de + (c.recommendation_de ? " Empfehlung des Herausgebers: " + c.recommendation_de : ""))))) : null,
         P0.editor.do_not_change.length ? h("details", null, h("summary", { class: "small", style: "cursor:pointer" }, P0.editor.do_not_change.length + " Kommentare bewusst nicht übernommen"), h("ul", { class: "small", style: "margin:6px 0 0;padding-left:18px" }, P0.editor.do_not_change.map((d) => h("li", null, d.ids.join(", ") + ": " + d.reason_de)))) : null,
         h("div", { class: "label" }, "Revisionsplan des Herausgebers"), plan.length ? h("div", { class: "stack-s" }, plan.map((x) => issueBox(x, true))) : empty("Keine Revisionspunkte.")) : null,
-      h("details", null, h("summary", { class: "small", style: "cursor:pointer" }, "Einzelgutachten ansehen"), h("div", { class: "stack", style: "margin-top:8px" }, Object.entries(P0.reviewers).map(([r, g]) => h("div", { class: "stack-s" }, h("div", { class: "row" }, h("b", null, REVIEWERS[r].de), chip(g.modelName), chip("Empfehlung: " + g.recommendation, recC[g.recommendation] || "")), h("p", { class: "small", style: "max-width:72ch" }, g.verdict_de), g.issues.map((x) => issueBox(x, false))))))) 
+      h("details", null, h("summary", { class: "small", style: "cursor:pointer" }, "Einzelgutachten ansehen"), h("div", { class: "stack", style: "margin-top:8px" }, Object.entries(P0.reviewers).map(([r, g]) => h("div", { class: "stack-s" }, h("div", { class: "row" }, h("b", null, REVIEWERS[r].de), chip(g.modelName), g.verdict_de ? chip("Empfehlung: " + g.recommendation, recC[g.recommendation] || "") : null), g.verdict_de ? h("p", { class: "small", style: "max-width:72ch" }, g.verdict_de) : null, g.issues.map((x) => issueBox(x, false)))))))
       : empty("Drei Gutachterrollen mit unterschiedlichem Fokus prüfen das Manuskript unabhängig: Methodik und Evidenz, Originalität und Theorie, Darstellung und Publikationsreife. Jeder Punkt nennt Abschnitt, Textstelle, Begründung und einen konkreten Vorschlag. Der Herausgeber fasst Überschneidungen zusammen, macht Widersprüche sichtbar und verwirft Vorschläge, die das Manuskript verschlechtern würden."));
 }
 /* Response to reviewers: built from the review panel, the revision plan and the verified revisions (no API call). */
@@ -6179,7 +6496,24 @@ function tasksPanel() {
       h("div", { class: "btn-row" }, btn("Standardwerte wiederherstellen", () => { st.taskCfg = {}; save(); render(); }, { size: "sm", kind: "ghost" }),
         h("label", { class: "check small" }, h("input", { type: "checkbox", checked: st.useCache !== false, onchange: (e) => { st.useCache = e.target.checked; save(); } }), "Ergebnisse gleicher Anfragen wiederverwenden (Screening, Extraktion, Prüfungen; spart Kosten)")),
       h("div", { class: "grid3" }, ["A", "B", "C"].map((r) => field(REVIEWERS[r].de, modelSel((st.reviewModels || {})[r] || "", (v) => { st.reviewModels = Object.assign({}, st.reviewModels); if (v) st.reviewModels[r] = v; else delete st.reviewModels[r]; save(); render(); }, "rm-" + r, true), "aus: " + modelInfo(reviewerModel(r)).name))),
-      field("Zeitlimit ohne Datenfluss (Sekunden)", inp(st.idleTimeoutSec || 900, (v) => { st.idleTimeoutSec = Math.max(120, Math.min(1800, Number(v) || 900)); save(); }, { id: "set-idle", type: "number", min: 120, max: 1800, step: 60 }), "Danach bricht die App eine Anfrage ab und wiederholt sie einmal."))));
+      h("div", { class: "grid3" },
+        field("Begutachtung", sel(st.reviewScope || "sections", Object.entries(REVIEW_SCOPES).map(([v, l]) => ({ v, l: v === "whole" ? l + " (nur unter 2500 Wörtern empfohlen)" : l })), (v) => { st.reviewScope = v; save(); }, { id: "set-rscope" }), "Abschnittsweise: kleine Aufrufe je Abschnitt und ein Gesamtdurchgang; fertige Teile werden sofort gespeichert."),
+        field("Gleichzeitige Gutachtenaufrufe", sel(String(st.reviewConcurrency || 2), [{ v: "1", l: "1 (nacheinander)" }, { v: "2", l: "2 (Standard)" }, { v: "3", l: "3" }], (v) => { st.reviewConcurrency = Number(v); save(); }, { id: "set-rconc" }), "Nach dem ersten Ratenlimit eines Laufs arbeitet die App automatisch nacheinander."),
+        field("Zeitlimit ohne Datenfluss (Sekunden)", inp(st.idleTimeoutSec || 900, (v) => { st.idleTimeoutSec = Math.max(120, Math.min(1800, Number(v) || 900)); save(); }, { id: "set-idle", type: "number", min: 120, max: 1800, step: 60 }), "Danach bricht die App eine Anfrage ab und wiederholt sie bis zu dreimal, nach 5, 15 und 30 Sekunden.")))));
+}
+/* copy of the last failed model call for support or for your own records: no key, no manuscript text */
+function lastErrorText() {
+  const e = S.settings.lastError; if (!e) return "";
+  return ["Research Studio " + (e.appVersion || APP_VERSION) + ", letzter Fehler", "Zeitpunkt: " + e.at, "Aufgabe: " + e.taskDe + " (" + e.task + ")", "Modell: " + e.model, "Fehlercode: " + (e.code || "–") + (e.status ? " (HTTP " + e.status + ")" : ""),
+    "Meldung des Anbieters: " + (e.message || "–"), "Dauer bis zum Abbruch: " + Math.round((e.ms || 0) / 1000) + " s", "max_tokens: " + (e.maxTokens || "–"), "Versuche: " + (e.attempts || 1), "Seite während des Aufrufs verborgen: " + (e.hidden ? "ja" : "nein"),
+    "Gerät: " + (typeof navigator !== "undefined" ? trunc(navigator.userAgent, 160) : "")].join("\n");
+}
+function diagnosticsPanel() {
+  const e = S.settings.lastError;
+  return panel("Fehlerdiagnose", btn("Letzten Fehler kopieren", () => copyText(lastErrorText()), { size: "sm", icon: "copy", disabled: !e, id: "copy-last-error" }),
+    e ? h("div", { class: "stack-s" }, h("div", { class: "small" }, h("b", null, e.taskDe), " · " + modelInfo(e.model).name + " · " + fmtDate(e.at)), h("div", { class: "small muted" }, (reviewDiag(e.code, e.hidden) || errText(e)) + " Fehlercode " + (e.code || "–") + (e.hidden ? "; die Seite war während des Aufrufs verborgen." : ".")),
+      h("p", { class: "tiny muted" }, "Die Kopie enthält Aufgabe, Modell, Fehlercode, Meldung des Anbieters, Dauer, Token-Obergrenze, Zeitpunkt und ob die Seite verborgen war. Sie enthält weder API-Schlüssel noch Manuskripttext."))
+      : h("p", { class: "small muted" }, "Bisher ist kein Aufruf eines Sprachmodells fehlgeschlagen."));
 }
 function writingPanel() {
   const st = S.settings; const save = () => saveSettingsSoon(300); const cp = clarityParams();
@@ -6261,6 +6595,7 @@ function viewSettings() {
           field("Claude-Workspace-ID (meist nicht nötig)", inp(st.anthropicWorkspace, (v) => { st.anthropicWorkspace = v.trim(); save(); }, { id: "set-ws", placeholder: "wrkspc_…" }), "Nur eintragen, wenn dein Claude-Schlüssel beim Erstellen keinem Workspace zugeordnet wurde. Die ID steht in der Claude Console unter Settings › Workspaces in der Spalte ID."))))),
     writingPanel(),
     tasksPanel(),
+    diagnosticsPanel(),
     panel("Stilregeln für alle Texte", btn("Standard wiederherstellen", () => { st.styleRules = DEFAULT_RULES; save(); render(); }, { size: "sm", kind: "ghost" }),
       field("Eine Regel pro Zeile", ta(st.styleRules, (v) => { st.styleRules = v; save(); }, { id: "set-rules", rows: 9 }), "Gilt für Synthese, Abschnitte, Revisionen und Abstract in allen Projekten.")),
     styleProfilePanel(),
@@ -6497,7 +6832,8 @@ async function autopilotLoop({ signal, update }) {
       if (S.stage !== a.stage) { S.stage = a.stage; S.drawer = null; }
       if (S.busy) { S.busy.label = "Autopilot · " + a.title; S.busy.progress = null; S.busy.detail = ""; }
       render(); window.scrollTo(0, 0);
-      await a.exec({ signal, update });
+      const out = await a.exec({ signal, update });
+      if (out && out.interrupted) return out;
       continue;
     }
     if (a.kind === "approve" && !a.checkpoint) { approveStage(a.stage, true); continue; }

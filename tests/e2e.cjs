@@ -31,9 +31,11 @@ const respond = makeResponder(state);
       const body = JSON.parse(route.request().postData()); const content = body.messages[0].content;
       const prompt = typeof content === "string" ? content : content.map((b) => b.text).join("\n\n");
       const cacheBlock = Array.isArray(content) ? content.find((b) => b.cache_control) : null;
-      const reqKind = kindOf(prompt); const reqRole = (prompt.match(/You are Reviewer ([ABCX]) \(/) || [])[1] || "";
+      const reqKind = kindOf(prompt); const reqRole = (prompt.match(/You are Reviewer ([ABCX]) \(/) || [])[1] || (/REVIEW SCOPE: SECTION GROUP/.test(prompt) ? "G" : "");
       const rec = { provider: "anthropic", model: body.model, max_tokens: body.max_tokens, effort: body.output_config && body.output_config.effort, thinking: body.thinking || null, cached: !!cacheBlock, len: prompt.length, kind: reqKind, role: reqRole, t0: Date.now() };
-      if (reqKind === "reviewer") { rec.scope = /REVIEW SCOPE: ONE SECTION/.test(prompt) ? "section" : /REVIEW SCOPE: MANUSCRIPT MAP/.test(prompt) ? "global" : "whole"; rec.sec = (prompt.match(/^SECTION UNDER REVIEW: (.+?) \[role:/m) || [])[1] || rec.scope; }
+      /* v2.6: a group call (all reviewers, consecutive sections) counts as section call; role "G" */
+      if (cacheBlock) rec.prefixHash = cacheBlock.text.length + ":" + require("crypto").createHash("md5").update(cacheBlock.text).digest("hex");
+      if (reqKind === "reviewer") { rec.scope = /REVIEW SCOPE: (ONE SECTION|SECTION GROUP)/.test(prompt) ? "section" : /REVIEW SCOPE: MANUSCRIPT MAP/.test(prompt) ? "global" : "whole"; rec.sec = (prompt.match(/^SECTION UNDER REVIEW: (.+?) \[role:/m) || [])[1] || rec.scope; }
       state.requests.push(rec);
       const evS = (o) => "event: " + o.type + "\ndata: " + JSON.stringify(o) + "\n\n";
       const brokenStream = () => evS({ type: "message_start", message: { usage: { input_tokens: 1000, output_tokens: 1 } } }) + evS({ type: "error", error: { type: "api_error", message: "test: connection lost" } });
@@ -75,7 +77,9 @@ const respond = makeResponder(state);
       window.pubmedCount = async () => ({ count: __FIX.length, via: "PubMed (NCBI)", notFound: [] });
       window.pubmedRetrieve = async () => ({ count: __FIX.length, ids: __FIX.map((r) => r.pmid) });
       window.pubmedMeta = async (ids) => __FIX.filter((r) => ids.includes(r.pmid)).map((r) => JSON.parse(JSON.stringify(r)));
-      S.settings.apiKey = "sk-ant-test-0123456789012345678901234567890123456789"; S.settings.contactEmail = "tests@example.org"; S.settings.budget = 15; saveSettingsSoon(0);
+      S.settings.apiKey = "sk-ant-test-0123456789012345678901234567890123456789"; S.settings.contactEmail = "tests@example.org"; S.settings.budget = 15;
+      /* v2.6: one section per group call, so that the tests of the section-wise review of 2.5 (break, rate limit, hidden page, reload) keep several section calls */
+      S.settings.reviewGroupWords = 1; saveSettingsSoon(0);
       /* waits of the retry logic shortened for the tests (app: 5, 15, 30 s); automatic continuation only when a test triggers it */
       BACKOFF.net = [50, 50, 50]; BACKOFF.rate = 50; AUTO.delayMs = 600000;
       if (!window.__visPatched) { window.__visPatched = true; Object.defineProperty(document, "visibilityState", { configurable: true, get: () => window.__vis || "visible" }); }
@@ -100,6 +104,8 @@ const respond = makeResponder(state);
   /* ===================== 0. Baseline and regression ===================== */
   const st = await page.evaluate(() => selfTestOffline());
   ok("Regression", "Offline-Selbsttest der App (" + st.length + " Prüfungen)", st.every((x) => x.ok), st.filter((x) => !x.ok).map((x) => x.name).join(", "));
+  /* v2.6: settings of a fresh installation (checked in part 4) */
+  metrics.bootPreset = await page.evaluate(() => ({ preset: S.settings.modelPreset, extract: routeModel("extract").model, appraiseEffort: taskCfg("appraise").effort, writeOpening: writeEffort({ id: "x", role: "opening" }), writeBody: writeEffort({ id: "y", role: "body" }), synthesis: routeModel("synthesis").model }));
   const legacy = await page.evaluate(async () => {
     const id = "p_legacy22";
     const p = { id, title: "Projekt aus Version 2.2", type: "scoping", question: "Alte Frage?", lang: "de", journal: "", guidelines: "", words: 6000, pages: 4, absWords: 250, createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-02T10:00:00.000Z",
@@ -275,16 +281,16 @@ const respond = makeResponder(state);
   await page.evaluate(() => { S.review.panel = null; doReviewPanel("scientific", "sections"); }); await page.waitForTimeout(200); await idle();
   const sw = await panelState(); const swReq = revOf(r0v);
   const nSecs = sw.parts - 1;
-  ok("G Abschnittsweise", "Abschnittsweise Begutachtung (Standard): je Gutachter ein Aufruf pro Abschnitt und ein Gesamtdurchgang, alle Teile gespeichert, danach Herausgeber", sw.scope === "sections" && nSecs >= 3 && swReq.filter((r) => r.scope === "section").length === 2 * nSecs && swReq.filter((r) => r.scope === "global").length === 2 && Object.values(sw.st).every((x) => x.split(",").every((y) => y === "done")) && sw.editor && sw.task === "completed", JSON.stringify({ parts: sw.parts, st: sw.st, task: sw.task }));
+  ok("G Abschnittsweise", "Abschnittsweise Begutachtung (Standard; seit 2.6 ein Gruppenaufruf für beide Gutachter, hier mit einem Abschnitt je Gruppe): ein Aufruf pro Abschnitt und ein Gesamtdurchgang je Gutachter, alle Teile gespeichert, danach Herausgeber", sw.scope === "sections" && nSecs >= 3 && swReq.filter((r) => r.scope === "section").length === nSecs && swReq.filter((r) => r.scope === "section").every((r) => r.role === "G") && swReq.filter((r) => r.scope === "global").length === 2 && Object.values(sw.st).every((x) => x.split(",").every((y) => y === "done")) && sw.editor && sw.task === "completed", JSON.stringify({ parts: sw.parts, st: sw.st, task: sw.task }));
   const secReq = swReq.filter((r) => r.scope === "section"), gloReq = swReq.filter((r) => r.scope === "global");
   ok("G Abschnittsweise", "Kein Abschnittsaufruf fordert mehr als 5000 Tokens an, der Gesamtdurchgang höchstens 9500", secReq.length && gloReq.length && secReq.every((r) => r.max_tokens <= 5000 && r.effort === "low") && gloReq.every((r) => r.max_tokens <= 9500 && r.effort === "medium"), JSON.stringify({ sec: [...new Set(secReq.map((r) => r.max_tokens))], glo: [...new Set(gloReq.map((r) => r.max_tokens))] }));
-  const firstOf = (role) => swReq.filter((r) => r.role === role).sort((a, b) => a.t0 - b.t0);
-  ok("G Abschnittsweise", "Gemeinsamer Präfix als Cache-Block; je Gutachter zuerst ein Aufruf, die übrigen erst nach dessen Antwort", swReq.every((r) => r.cached) && ["A", "B"].every((ro) => { const L = firstOf(ro); return L.slice(1).every((r) => r.t0 >= L[0].t1); }), JSON.stringify(["A", "B"].map((ro) => firstOf(ro).slice(0, 2).map((r) => [r.t0 % 100000, r.t1 % 100000]))));
+  const firstAll = swReq.slice().sort((a, b) => a.t0 - b.t0);
+  ok("G Abschnittsweise", "Gemeinsamer Präfix als Cache-Block; zuerst ein Aufruf (seit 2.6 einer für alle Gutachter), die übrigen erst nach dessen Antwort", swReq.every((r) => r.cached) && firstAll.slice(1).every((r) => r.t0 >= firstAll[0].t1), JSON.stringify(firstAll.slice(0, 3).map((r) => [r.role, r.t0 % 100000, r.t1 % 100000])));
   const aMerged = sw.issues.A.find((x) => x.parts === 2);
   ok("G Abschnittsweise", "Zusammenführung ohne Modellaufruf: zwei Punkte zum selben Abschnitt mit überlappendem Zitat werden zu einem (schwererer Schweregrad bleibt)", aMerged && aMerged.sev === "major" && sw.issues.A.length === 2 && sw.issues.B.length === 2, JSON.stringify(sw.issues.A));
   const mergeUnit = await page.evaluate(() => { const m = mergeIssues([{ severity: "minor", section: "2 Methoden", quote: "die Stichprobe war klein und nicht repräsentativ", issue_de: "A", part: "s1" }, { severity: "major", section: "Methoden", quote: "Die Stichprobe war klein und nicht repräsentativ für die Population", issue_de: "B", part: "global" }, { severity: "minor", section: "Methoden", quote: "ganz andere Stelle im Text hier", issue_de: "C", part: "s1" }]); return m.map((x) => [x.severity, x.parts.length, x.issue_de]); });
   ok("G Abschnittsweise", "Zusammenführung: Nummerierung der Überschrift wird ignoriert, nicht überlappende Zitate bleiben getrennt, Sortierung nach Schweregrad", mergeUnit.length === 2 && mergeUnit[0][0] === "major" && mergeUnit[0][1] === 2 && /Ergänzend: A/.test(mergeUnit[0][2]) && mergeUnit[1][2] === "C", JSON.stringify(mergeUnit));
-  const swPrompt = state.calls.filter((c) => c.kind === "reviewer" && /REVIEW SCOPE: ONE SECTION/.test(c.prompt)).pop().prompt;
+  const swPrompt = state.calls.filter((c) => c.kind === "reviewer" && /REVIEW SCOPE: SECTION GROUP/.test(c.prompt)).pop().prompt;
   const glPrompt = state.calls.filter((c) => c.kind === "reviewer" && /REVIEW SCOPE: MANUSCRIPT MAP/.test(c.prompt)).pop().prompt;
   ok("G Abschnittsweise", "Abschnittsaufruf: Kontext, Gliederung mit Rolle und Funktion, Nachbarabsätze und nur die Quellen des Abschnitts; höchstens 2 Punkte (seit 2.6) und kompakte Ausgabe", /OUTLINE OF THE MANUSCRIPT/.test(swPrompt) && /\[role: /.test(swPrompt) && /END OF THE PRECEDING SECTION/.test(swPrompt) && /At most 2 issues/.test(swPrompt) && /SOURCE LEGEND \(keys cited in this section\)/.test(swPrompt) && /at most 40 words/.test(swPrompt) && /without indentation/.test(swPrompt) && !/"verdict_de"/.test(swPrompt));
   ok("G Abschnittsweise", "Gesamtdurchgang: kompakte Karte mit allen Überschriften, Einleitung und Schluss vollständig; höchstens 5 Makropunkte (seit 2.6), nur hier Gesamturteil (höchstens 80 Wörter)", /MANUSCRIPT MAP/.test(glPrompt) && /At most 5 issues/.test(glPrompt) && /"verdict_de"/.test(glPrompt) && /at most 80 words/.test(glPrompt) && /paragraphs? omitted/.test(glPrompt));
@@ -307,7 +313,7 @@ const respond = makeResponder(state);
   state.breakSection = 0; state.breakKey = null; const c0 = state.calls.length;
   await page.evaluate(() => document.querySelector("#resume-go").click()); await page.waitForTimeout(200); await idle();
   const brAfter = state.calls.slice(c0); const br2 = await panelState();
-  ok("A Wiederaufnahme", "Stream bricht im dritten Abschnittsaufruf ab: nach drei Wiederholungen Teil „unterbrochen“ (nicht fehlgeschlagen), Fortsetzen mit einem Tipp angeboten", brokenTries === 4 && br.task === "interrupted" && Object.values(br.st).join(",").split(",").filter((x) => x === "interrupted").length === 1 && !br.editor && brUi.banner && /unterbrochen/.test(brUi.chips) && /Bildschirmsperre oder App-Wechsel/.test(brUi.diag), JSON.stringify({ brokenTries, st: br.st, task: br.task, banner: brUi.banner }));
+  ok("A Wiederaufnahme", "Stream bricht im dritten Abschnittsaufruf ab: nach drei Wiederholungen Teil „unterbrochen“ (nicht fehlgeschlagen; seit 2.6 derselbe Gruppenteil bei beiden Gutachtern), Fortsetzen mit einem Tipp angeboten", brokenTries === 4 && br.task === "interrupted" && new Set(Object.values(br.st).map((x) => x.split(",").map((y, i) => y === "interrupted" ? i : -1).filter((i) => i >= 0).join())).size === 1 && Object.values(br.st).every((x) => x.split(",").filter((y) => y === "interrupted").length === 1) && !br.editor && brUi.banner && /unterbrochen/.test(brUi.chips) && /Bildschirmsperre oder App-Wechsel/.test(brUi.diag), JSON.stringify({ brokenTries, st: br.st, task: br.task, banner: brUi.banner }));
   ok("A Wiederaufnahme", "Nach „Fortsetzen“ laufen nur die offenen Teile (ein Gutachteraufruf), danach der Herausgeber; Begutachtung vollständig", brAfter.filter((c) => c.kind === "reviewer").length === 1 && brAfter.filter((c) => c.kind === "editor").length === 1 && br2.editor && br2.task === "completed" && Object.values(br2.st).every((x) => x.split(",").every((y) => y === "done")), JSON.stringify({ calls: brAfter.map((c) => c.kind + (c.role || "")), st: br2.st }));
   /* page hidden during a call: part "unterbrochen", continued automatically when the page is visible again */
   state.hideAt = 2; state.secSeenHide = 0;
@@ -348,12 +354,12 @@ const respond = makeResponder(state);
   await page.waitForTimeout(2500); await page.waitForFunction(() => typeof S !== "undefined" && C.ready && !S.loadingProjects, null, { timeout: 30000 });
   await installMocks(); state.holdReviewer = false;
   const rld = await page.evaluate(async (id) => { await openProject(id); S.stage = "pruefung"; render(); const P0 = S.review.panel; const parts = Object.values(P0.reviewers).flatMap((g) => P0.partIds.map((x) => g.parts[x]));
-    return { banner: !!document.querySelector("#resume-banner"), text: (document.querySelector("#resume-banner") || {}).textContent || "", done: parts.filter((x) => x && x.status === "done").length, total: P0.partIds.length * 2, status: S.tasks.items[0].status }; }, pidB);
+    return { banner: !!document.querySelector("#resume-banner"), text: (document.querySelector("#resume-banner") || {}).textContent || "", done: parts.filter((x) => x && x.status === "done").length, total: P0.partIds.length * 2, units: reviewUnits(P0), status: S.tasks.items[0].status }; }, pidB);
   const cR = state.calls.length;
   await page.evaluate(() => document.querySelector("#resume-go").click()); await page.waitForTimeout(200); await idle();
   const rld2 = await panelState(); const rldCalls = state.calls.slice(cR).filter((c) => c.kind === "reviewer").length;
   const ids = Object.values(rld2.issues).flat().map((x) => x.id); const texts = Object.values(rld2.issues).flat().map((x) => x.sec + "|" + x.q);
-  ok("A Wiederaufnahme", "Neuladen mitten in der Begutachtung: Fortsetzen wird angeboten, nur offene Teile laufen, keine doppelten Punkte", rld.banner && /Teilen fertig/.test(rld.text) && rld.done >= 2 && rld.done < rld.total && rldCalls === rld.total - rld.done && rld2.editor && new Set(ids).size === ids.length && rld2.issues.A.length === 2 && rld2.issues.B.length === 2, JSON.stringify({ rld, rldCalls, a: rld2.issues.A.length, b: rld2.issues.B.length }));
+  ok("A Wiederaufnahme", "Neuladen mitten in der Begutachtung: Fortsetzen wird angeboten, nur offene Teile laufen (seit 2.6 ein Aufruf je offener Gruppe), keine doppelten Punkte", rld.banner && /Teilen fertig/.test(rld.text) && rld.done >= 2 && rld.done < rld.total && rldCalls === rld.units.open && rld.units.open > 0 && rld2.editor && new Set(ids).size === ids.length && rld2.issues.A.length === 2 && rld2.issues.B.length === 2, JSON.stringify({ rld, rldCalls, a: rld2.issues.A.length, b: rld2.issues.B.length }));
 
   /* ===================== B. Discovery failure paths and supplementary searches ===================== */
   state.s2Fail = true;
@@ -431,12 +437,12 @@ const respond = makeResponder(state);
 
   const lb = await page.evaluate(() => { const p = S.project; const t0 = p.type, d0 = p.describeWorkflow; p.type = "narrative"; p.describeWorkflow = false; const sec = { id: "mx", heading: "Methods", target_words: 200, keys: [] }; const a = promptWrite(p, sec, buildWriteContext(sec)); p.describeWorkflow = true; const b = promptWrite(p, sec, buildWriteContext(sec)); p.type = t0; p.describeWorkflow = d0; return { a: { basis: /LITERATURE BASIS: Summarise how the literature was identified in at most three sentences/.test(a), facts: /PROCESS FACTS/.test(a), dbs: (a.match(/You may name only these databases: ([^;]+);/) || [])[1] }, b: { facts: /PROCESS FACTS/.test(b) } }; });
   ok("F Arbeitsentwurf", "Methodenabschnitt im Arbeitsentwurf: Literaturbasis in höchstens drei allgemeinen Sätzen statt Prozessprotokoll; mit „Arbeitsablauf beschreiben“ weiterhin das vollständige Protokoll", lb.a.basis && !lb.a.facts && /PubMed/.test(lb.a.dbs || "") && lb.b.facts, JSON.stringify(lb));
-  const stg = await page.evaluate(() => { const keep = JSON.stringify({ sm: S.settings.stageModels, mp: S.settings.modelPreset, mw: S.settings.modelWrite, mf: S.settings.modelFast, mq: S.settings.modelQuick });
+  const stg = await page.evaluate(() => { const keep = JSON.stringify({ sm: S.settings.stageModels, mp: S.settings.modelPreset, mw: S.settings.modelWrite, mf: S.settings.modelFast, mq: S.settings.modelQuick, pt: S.settings.presetTasks });
     openSettings(); const rows = document.querySelectorAll("select[id^='sm-']").length; const presets = ["balanced", "quality", "economy"].every((k) => document.getElementById("preset-" + k));
     applyPreset("quality"); const q = { write: routeModel("write").model, review: routeModel("review").model, screen: routeModel("screen").model, titles: routeModel("titlescreen").model, rev: reviewerModel("A") };
     applyPreset("balanced"); const b = { write: routeModel("write").model, search: routeModel("strategy").model, extract: routeModel("appraise").model };
     S.settings.stageModels.search = "claude-opus-5-5"; const own = routeModel("calibrate").model; S.settings.taskCfg = { calibrate: { model: "claude-haiku-5-5" } }; const task = routeModel("calibrate").model; S.settings.taskCfg = {};
-    const k = JSON.parse(keep); Object.assign(S.settings, { stageModels: k.sm, modelPreset: k.mp, modelWrite: k.mw, modelFast: k.mf, modelQuick: k.mq }); render(); return { rows, presets, q, b, own, task }; });
+    const k = JSON.parse(keep); Object.assign(S.settings, { stageModels: k.sm, modelPreset: k.mp, modelWrite: k.mw, modelFast: k.mf, modelQuick: k.mq, presetTasks: k.pt }); render(); return { rows, presets, q, b, own, task }; });
   ok("J Einstellungen", "Modell je Arbeitsschritt (11 Schritte) mit Voreinstellungen; Voreinstellung, eigene Wahl je Schritt und Einzelaufgabe wirken in dieser Rangfolge auf das Routing", stg.rows === 11 && stg.presets && stg.q.write === "claude-fable-5-2" && stg.q.review === "claude-fable-5-2" && stg.q.rev === "claude-fable-5-2" && stg.q.screen === "claude-sonnet-5-5" && stg.q.titles === "claude-sonnet-5-5" && stg.b.write === "claude-opus-5-5" && stg.b.search === "claude-sonnet-5-5" && stg.b.extract === "claude-sonnet-5-5" && stg.own === "claude-opus-5-5" && stg.task === "claude-haiku-5-5", JSON.stringify(stg));
   const errs = log.filter((l) => /PAGEERROR/.test(l));
   /* ===================== v2.5 Part 2: core and supplementary sources ===================== */
@@ -757,8 +763,8 @@ const respond = makeResponder(state);
   await page.evaluate(() => { const sel = document.querySelector("#rv-strict"); sel.value = "strict"; sel.dispatchEvent(new Event("change")); }); await page.waitForTimeout(100);
   await page.evaluate(() => doReviewPanel("scientific", "sections")); await page.waitForTimeout(200); await idle();
   const o3 = await page.evaluate(() => ({ strict: S.review.panel.strict, proj: S.project.reviewStrictness, done: !!S.review.panel.editor }));
-  const o3p = state.calls.slice(o3c).filter((c) => c.kind === "reviewer" && /REVIEW SCOPE: ONE SECTION/.test(c.prompt));
-  ok("O Gutachten", "Wechsel auf „streng“ startet eine neue Begutachtung; Abschnittsaufrufe fordern dann höchstens 3 Punkte an", o3.strict === "strict" && o3.proj === "strict" && o3.done && o3p.length >= 4 && o3p.every((c) => /At most 3 issues/.test(c.prompt) && /\(e\) a relevant counterargument/.test(c.prompt)), JSON.stringify(Object.assign({ n: o3p.length }, o3)));
+  const o3p = state.calls.slice(o3c).filter((c) => c.kind === "reviewer" && /REVIEW SCOPE: SECTION GROUP/.test(c.prompt));
+  ok("O Gutachten", "Wechsel auf „streng“ startet eine neue Begutachtung; Abschnittsaufrufe fordern dann höchstens 3 Punkte an", o3.strict === "strict" && o3.proj === "strict" && o3.done && o3p.length >= 2 && o3p.every((c) => /At most 3 issues/.test(c.prompt) && /\(e\) a relevant counterargument/.test(c.prompt)), JSON.stringify(Object.assign({ n: o3p.length }, o3)));
   await page.evaluate(() => { S.project.reviewStrictness = "balanced"; saveProjectSoon(); });
   const o4 = await page.evaluate(() => {
     const mk = (n, sev, sec, part) => ({ severity: sev, section: sec, quote: "zitat nummer " + n + " ganz eigene stelle " + n, issue_de: "Punkt " + n, part });
@@ -930,6 +936,114 @@ const respond = makeResponder(state);
   const q7 = await page.evaluate(() => { const k = S.settings.revBudget; S.settings.revBudget = "nogrowth"; const sec = { id: "x", target_words: 400 }; const r = [revisionBudget(sec, 380, "review", 200), revisionBudget(sec, 380, "review", 10), revisionBudget(sec, 380, "review", -50), revisionBudget(sec, 380, "manual", 200)].join(); S.settings.revBudget = k; return r; });
   ok("Q Aussagekraft", "Wortbudget: Revision darf einen Abschnitt bis 5 % über sein Wortziel bringen, solange das Manuskript insgesamt im Ziel bleibt", q7 === "420,390,380,440", q7);
   await page.evaluate(([sid, old]) => { setSectionText(sid, old, "nach Test wiederhergestellt"); S.stage = "pruefung"; render(); }, [qs.sid, qs.old]);
+  /* ===================== v2.6 Part 4: costs ===================== */
+  const r1 = await page.evaluate(() => { const e = scenarioCost("efficient", "anthropic"), b = scenarioCost("balanced", "anthropic"); return { e: Math.round(e.total * 100) / 100, b: Math.round(b.total * 100) / 100, first: Object.keys(MODEL_PRESETS)[0], rec: !!MODEL_PRESETS.efficient.rec, de: MODEL_PRESETS.efficient.de, plan: Object.keys(e.byPlan).length }; });
+  const bp = metrics.bootPreset || {};
+  ok("R Kosten", "Simulierter Standardlauf (Szenario aus dem Befund, simulierte Tokenzahlen) mit „Effizient“ kostet höchstens 10 $ und weniger als mit „Ausgewogen“", r1.e > 0 && r1.e <= 10 && r1.e < r1.b && r1.plan === 8, JSON.stringify(r1));
+  ok("R Kosten", "„Effizient (Ziel 7 bis 10 $)“ ist empfohlen und Standard neuer Installationen: Extraktion mit Haiku, Bewertung mit niedriger Denkstufe, Schreiben je Rolle (Einleitung mittel, Hauptteil niedrig), Synthese mit Opus", r1.first === "efficient" && r1.rec && r1.de === "Effizient (Ziel 7 bis 10 $)" && bp.preset === "efficient" && bp.extract === "claude-haiku-5-5" && bp.appraiseEffort === "low" && bp.writeOpening === "medium" && bp.writeBody === "low" && bp.synthesis === "claude-opus-5-5", JSON.stringify(bp));
+  const r2 = await page.evaluate(() => {
+    const rd = usageCost("claude-opus-5-5", { input: 0, output: 0, cacheRead: 1000000, reported: true }); const wr = usageCost("claude-opus-5-5", { input: 0, output: 0, cacheWrite: 1000000, reported: true });
+    const p = S.project; const keep = JSON.stringify(p.usage); const c0 = (p.usage && p.usage.cost) || 0; const s0 = ((((p.usage || {}).byPlan || {}).schreiben) || {}).saved || 0;
+    addUsage("claude-opus-5-5", { input: 1000, output: 0, cacheRead: 100000, reported: true }, { task: "write" }); const d = p.usage.cost - c0; const plan = p.usage.byPlan.schreiben || {};
+    p.usage = JSON.parse(keep); saveProjectSoon();
+    return { read: rd.cost, write: wr.cost, savedRead: rd.saved, d, planSaved: (plan.saved || 0) - s0, fable: usageCost("claude-fable-5-2", { cacheRead: 1000000, reported: true }).cost, sonnet: usageCost("claude-sonnet-5-5", { cacheRead: 1000000, reported: true }).cost, haiku: usageCost("claude-haiku-5-5", { cacheRead: 50000, reported: true }).cost };
+  });
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+  ok("R Kosten", "addUsage berechnet Cache-Lesezugriffe für Opus 5.5 mit 0,05 des Eingabepreises (Sonnet 5.5 0,05, Fable 5.2 0,025, Haiku 5.5 0,1), Cache-Schreiben mit 1,25; die Ersparnis wird je Etappe verbucht", near(r2.read, 0.2) && near(r2.write, 5) && near(r2.savedRead, 3.8) && near(r2.d, (1000 * 4 + 100000 * 4 * 0.05) / 1e6) && near(r2.planSaved, 100000 * 4 * 0.95 / 1e6) && near(r2.sonnet, 0.1) && near(r2.fable, 0.2) && near(r2.haiku, 50000 * 0.1 * 0.1 / 1e6), JSON.stringify(r2));
+  const r3 = await page.evaluate(() => ({ hi: usageCost("claude-haiku-5-5", { input: 120000, output: 10000, reported: true }).cost, lo: usageCost("claude-haiku-5-5", { input: 90000, output: 10000, reported: true }).cost, mixed: usageCost("claude-haiku-5-5", { input: 30000, cacheRead: 80000, reported: true }).cost, est: estTokens("x".repeat(3600), "claude-haiku-5-5"), estO: estTokens("x".repeat(3600), "gpt-6.1-sol") }));
+  ok("R Kosten", "Ein Haiku-Aufruf mit 120 000 Eingabe-Tokens wird mit dem höheren Tarif berechnet (0,50 $ und 2,50 $ je Million), einer mit 90 000 mit dem normalen; Cache zählt zur Grenze; Schätzung für Claude mit Faktor 1,3", near(r3.hi, (120000 * 0.5 + 10000 * 2.5) / 1e6) && near(r3.lo, (90000 * 0.1 + 10000 * 0.5) / 1e6) && near(r3.mixed, (30000 * 0.5 + 80000 * 0.5 * 0.1) / 1e6) && r3.est === 1300 && r3.estO === 1000, JSON.stringify(r3));
+  /* grouped section review: four sections of 800 words, two reviewers */
+  const pidR = await newProject({ type: "narrative", question: "Welche Kosten entstehen bei der gruppierten Begutachtung eines Manuskripts?", words: 3200, lang: "en", mode: "academic" });
+  const r4s = await page.evaluate(() => {
+    const p = S.project; const txt = (tag) => Array.from({ length: 80 }, (x, i) => "Sentence " + tag + " number " + i + " explains one further aspect of it.").join(" ");
+    p.outline = [["Introduction", "opening"], ["Evidence on prediction", "body"], ["Evidence on validity", "body"], ["Conclusions", "conclusion"]].map(([hd, role], i) => ({ id: "rs" + i, heading: hd, level: 1, role, target_words: 800, keys: [] }));
+    for (const sc of p.outline) setSectionText(sc.id, txt(sc.id), "Test");
+    delete S.settings.reviewGroupWords; S.stage = "pruefung"; S.review.panel = null; render();
+    return { words: p.outline.map((sc) => words(secText(sc))), groups: Object.values(reviewGroups(p)).map((g) => g.length), plan: p.costPlan };
+  });
+  const r4r0 = state.requests.length; const r4c0 = state.calls.length; state.groupCalls = [];
+  await page.evaluate(() => doReviewPanel("scientific", "sections")); await page.waitForTimeout(200); await idle();
+  const r4 = await page.evaluate(() => { const P0 = S.review.panel; S.settings.reviewGroupWords = 1; return { parts: P0.partIds, units: reviewUnits(P0), editor: !!P0.editor, a: P0.reviewers.A.issues.length, b: P0.reviewers.B.issues.length, prog: reviewProgressText(P0), labels: P0.partIds.map((id) => partLabel(P0, id)) }; });
+  const r4q = state.requests.slice(r4r0).filter((r) => r.kind === "reviewer"); const r4g = r4q.filter((r) => r.scope === "section"), r4gl = r4q.filter((r) => r.scope === "global");
+  const r4p = (state.calls.slice(r4c0).find((c) => /REVIEW SCOPE: SECTION GROUP/.test(c.prompt)) || {}).prompt || "";
+  ok("R Kosten", "Vier Abschnitte zu je 800 Wörtern und zwei Rollen: zwei Gruppenaufrufe für beide Gutachter (Feld „role“ je Punkt) und zwei Gesamtdurchgänge; Speichern je Gruppe, Zusammenführung und Herausgeber wie in 2.5", r4s.words.every((w) => w === 800) && r4s.groups.length === 2 && r4g.length === 2 && r4gl.length === 2 && r4g.every((r) => r.role === "G" && r.cached) && state.groupCalls.length === 2 && state.groupCalls.every((g) => g.roles.join() === "A,B") && /"role": "A"\|"B"/.test(r4p) && /FOCI:\n- A: /.test(r4p) && r4.units.total === 4 && r4.units.done === 4 && r4.editor && r4.a >= 2 && r4.b === 2 && /4 von 4 Teilen fertig/.test(r4.prog), JSON.stringify({ r4s: r4s.groups, g: r4g.length, gl: r4gl.length, calls: state.groupCalls, units: r4.units, labels: r4.labels }));
+  ok("R Kosten", "Neues Projekt erhält einen Kostenplan (Standardbudget aus den Einstellungen, Anteile in Prozent, automatische Anpassung an)", r4s.plan && r4s.plan.budget === 15 && r4s.plan.auto === true && r4s.plan.shares.extraktion === 20 && r4s.plan.shares.schreiben === 25 && r4s.plan.shares.reserve === 10 && Object.values(r4s.plan.shares).reduce((a, b) => a + b, 0) === 100, JSON.stringify(r4s.plan));
+  /* cost plan: a stage over its share first gets a lower effort, then a cheaper model; synthesis, opening, discussion and conclusion keep both */
+  const r5r0 = state.requests.length;
+  const r5 = await page.evaluate(async () => {
+    const p = S.project; const keepU = JSON.stringify(p.usage); const keepCfg = JSON.stringify(S.settings.taskCfg || {}); const n0 = S.log.entries.length;
+    const M = "claude-sonnet-5-5", W = "claude-opus-5-5"; const inTok = 5000, out = 6000; const share = planShare(p, "extraktion");
+    const eLow = planEstimate(M, inTok, out, "low"), eMed = planEstimate(M, inTok, out, "medium");
+    p.usage.byPlan = Object.assign({}, p.usage.byPlan, { extraktion: { cost: share - (eLow + eMed) / 2 } });
+    const a = planAdjust(p, { task: "appraise", planStage: "extraktion", model: M, effort: "medium", inTok, out });
+    p.usage.byPlan.extraktion = { cost: share };
+    const b = planAdjust(p, { task: "appraise", planStage: "extraktion", model: M, effort: "medium", inTok, out });
+    p.usage.byPlan.schreiben = { cost: planShare(p, "schreiben") }; p.usage.byPlan.synthese = { cost: planShare(p, "synthese") };
+    const wr = (role) => planAdjust(p, { task: "write", planStage: "schreiben", role, model: W, effort: "medium", inTok: 20000, out: 3000 });
+    const op = wr("opening"), di = wr("discussion"), co = wr("conclusion"), bo = wr("body");
+    const sy = planAdjust(p, { task: "synthesis", planStage: "synthese", model: W, effort: "medium", inTok: 30000, out: 8000 });
+    S.settings.taskCfg = Object.assign({}, S.settings.taskCfg, { appraise: { effort: "medium" } });
+    await new Promise((res) => run("Kostenplantest", async () => {
+      await ai("Give a preliminary appraisal of each study below.\n\n(none)", { task: "appraise", json: true, noCache: true });
+      await ai("Antworte kurz.", { task: "write", role: "opening", effort: "medium" }); await ai("Antworte kurz.", { task: "write", role: "conclusion", effort: "medium" });
+    }, { kind: "extract" }).then(res));
+    const log = S.log.entries.slice(n0).map((e) => e.text); const task = S.tasks.items[0];
+    p.usage = JSON.parse(keepU); S.settings.taskCfg = JSON.parse(keepCfg); saveProjectSoon();
+    return { a, b, op, di, co, bo, sy, log, status: task.status, notes: task.planNotes || [] };
+  });
+  const r5q = state.requests.slice(r5r0);
+  const unchanged = (x) => x.model === "claude-opus-5-5" && x.effort === "medium" && !x.lowered && !x.downgraded;
+  ok("R Kosten", "Überschreitet die Extraktion ihren Anteil, sinkt zuerst die Denkstufe (mittel auf niedrig, gleiches Modell); reicht das nicht, folgt das nächstgünstigere Modell; beides steht im Protokoll", r5.a.effort === "low" && r5.a.model === "claude-sonnet-5-5" && r5.a.lowered && !r5.a.downgraded && r5.b.effort === "low" && r5.b.model === "claude-haiku-5-5" && r5.b.downgraded && r5.log.some((t) => /^Kostenplan: Etappe „Extraktion und Bewertung“ würde ihren Anteil überschreiten .*Denkstufe für Methodische Bewertung von mittel auf niedrig gesenkt/.test(t)) && r5.log.some((t) => /Methodische Bewertung läuft mit Claude Haiku 5\.5 statt Claude Sonnet 5\.5/.test(t)), JSON.stringify({ a: r5.a, b: r5.b, log: r5.log }));
+  ok("R Kosten", "Einleitung, Diskussion, Fazit und Synthese behalten Modell und Denkstufe, auch wenn ihre Etappe den Anteil ausgeschöpft hat; ein Hauptteilabschnitt wird herabgestuft", unchanged(r5.op) && unchanged(r5.di) && unchanged(r5.co) && unchanged(r5.sy) && r5.bo.effort === "low" && r5.bo.model === "claude-sonnet-5-5", JSON.stringify({ op: r5.op, co: r5.co, bo: r5.bo, sy: r5.sy }));
+  ok("R Kosten", "Im Lauf: die Bewertung geht mit dem günstigeren Modell hinaus, Einleitung und Fazit mit ihrem Modell und mittlerer Denkstufe; die Hinweise stehen auch an der Aufgabe", r5.status === "completed" && r5q.length === 3 && r5q[0].model === "claude-haiku-5-5" && r5q.slice(1).every((r) => r.model === "claude-opus-5-5" && r.effort === "medium") && r5.notes.length >= 2, JSON.stringify(r5q.map((r) => [r.kind, r.model, r.effort])));
+  /* run bar, cost report with plan and CSV, price table, recommendation and scenario costs */
+  const r6 = await page.evaluate(async () => {
+    let line = ""; await new Promise((res) => run("Planzeile", async () => { renderRunbar(); line = (document.querySelector("#run-plan") || {}).textContent || ""; }, { kind: "review" }).then(res));
+    showCosts(); const tb = document.querySelector("#cost-plan"); const head = tb ? [...tb.querySelectorAll("thead th")].map((x) => x.textContent) : []; const rows = tb ? tb.querySelectorAll("tbody tr").length : 0; const csvBtn = !!document.querySelector("#cost-csv");
+    const csv = buildCostCsv(S.project); $("#modal").hidden = true;
+    openSettings(); const pt = document.querySelector("#price-table"); const pd = (document.querySelector("#price-date") || {}).textContent || ""; const costs = (document.querySelector("#preset-costs") || {}).textContent || ""; const synth = !!document.querySelector("#synth-top");
+    const prices = pt ? [...pt.querySelectorAll("tbody tr")].map((tr) => [...tr.querySelectorAll("td")].map((td) => td.textContent)) : [];
+    S.view = "project"; render(); editProjectMeta(); const pm = !!document.querySelector("#pm-plan") && !!document.querySelector("#pm-plan-auto"); $("#modal").hidden = true;
+    return { line, head, rows, csvBtn, csvHead: csv.replace(/^﻿/, "").split("\r\n")[0], csvN: csv.split("\r\n").length, pd, costs, synth, opus: (prices.find((r) => /Opus 5\.5/.test(r[0])) || []).slice(1), haiku: (prices.find((r) => /Haiku 5\.5/.test(r[0])) || []).slice(1), pm };
+  });
+  ok("R Kosten", "Vor jedem Lauf zeigt die Laufanzeige geschätzte Kosten und den Rest der Etappe im Kostenplan", /^Kostenplan „Gutachten“: geschätzt ca\. [\d.,]+ \$ · Rest der Etappe [\d.,]+ \$ von 1,50 \$$/.test(r6.line), r6.line);
+  ok("R Kosten", "Kostenbericht „Nach Etappe“ mit Plan, Ist, Abweichung, Kosten je 1000 Wörter und Ersparnis durch Caching; Export als CSV", r6.head.join("|") === "Etappe|Plan|Ist|Abweichung|je 1000 Wörter|Ersparnis durch Caching|Aufrufe" && r6.rows === 10 && r6.csvBtn && r6.csvHead === "Bereich;Etappe oder Aufgabe;Anteil (%);Plan (USD);Ist (USD);Abweichung (USD);je 1000 Wörter (USD);Ersparnis durch Caching (USD);Aufrufe;Tokens" && r6.csvN >= 11, JSON.stringify({ head: r6.head, rows: r6.rows, csv: r6.csvHead }));
+  ok("R Kosten", "Einstellungen: Preistabelle mit Cache-Preisen und langem Haiku-Tarif, Preisstand 5.12.2026 und Hinweis zum Aktualisieren; geschätzte Kosten je Voreinstellung; Synthese wahlweise mit dem größten Modell; Kostenplan im Projekt einstellbar", /Preisstand 5\.12\.2026/.test(r6.pd) && /prüfe sie bei Bedarf/.test(r6.pd) && r6.opus.join("|") === "4,00 $|20,00 $|0,20 $|5,00 $|–" && /über 100\.000 Eingabe-Tokens: 0,50 \$ \/ 2,50 \$/.test(r6.haiku[4] || "") && /Effizient ca\. [\d,]+ \$/.test(r6.costs) && /Ausgewogen ca\./.test(r6.costs) && r6.synth && r6.pm, JSON.stringify({ pd: r6.pd.slice(0, 80), opus: r6.opus, haiku: r6.haiku, costs: r6.costs.slice(-160) }));
+  /* migration: a project of an earlier version receives a cost plan with the automatic adjustment switched off */
+  const r7 = await page.evaluate(async () => { await openProject("p_legacy22"); const p = S.project; return { cp: p.costPlan, byPlan: Object.keys((p.usage || {}).byPlan || {}), budget: p.budget }; });
+  ok("R Kosten", "Projekt einer früheren Version erhält beim Öffnen einen Kostenplan (vorhandenes Budget übernommen, sonst 10 $); die automatische Anpassung bleibt dort aus, bis die Autorin sie einschaltet", r7.cp && r7.cp.budget === (r7.budget > 0 ? r7.budget : 10) && r7.cp.auto === false && r7.cp.shares.revision === 12, JSON.stringify(r7));
+  /* two consecutive write calls send the same cached prefix */
+  const r8r0 = state.requests.length;
+  const r8 = await page.evaluate(async (id) => {
+    await openProject(id); const secs = S.project.outline.filter(isWritable).slice(0, 2); const keep = secs.map((sc) => [sc.id, (S.sections[sc.id] || {}).text || ""]);
+    const pa = promptWriteParts(S.project, secs[0], buildWriteContext(secs[0])), pb = promptWriteParts(S.project, secs[1], buildWriteContext(secs[1]));
+    await new Promise((res) => run("Präfixtest", async ({ signal, update }) => { for (const sc of secs) await writeSectionCore(sc, signal, update); }, { kind: "writeAll" }).then(res));
+    for (const [sid, t] of keep) setSectionText(sid, t, "nach Test wiederhergestellt");
+    return { same: pa.prefix === pb.prefix, bodyDiff: pa.body !== pb.body, prefixHasRules: pa.prefix.includes(CITATION_RULES) && pa.prefix.includes("MANUSCRIPT OUTLINE"), bodyHasTask: /TASK: Write the section/.test(pa.body) && /SOURCES:/.test(pa.body) };
+  }, pidB);
+  const r8w = state.requests.slice(r8r0).filter((r) => r.kind === "write");
+  ok("R Kosten", "Zwei Schreibaufrufe nacheinander senden denselben cachePrefix (Kontext, Gattung, Stil- und Zitierregeln, Gliederung, Synthese und Argumentationsplan vorn; Abschnitt und Quellen danach)", r8.same && r8.bodyDiff && r8.prefixHasRules && r8.bodyHasTask && r8w.length >= 2 && r8w.slice(0, 2).every((r) => r.cached) && r8w[0].prefixHash && r8w[0].prefixHash === r8w[1].prefixHash, JSON.stringify({ r8, w: r8w.map((r) => r.prefixHash) }));
+  /* second passes with the mid model: claims (during the benchmark), extraction where quotes were not found, screening of unclear records */
+  const rcq = state.requests.filter((r) => r.kind === "claims_recheck"), rcl = state.requests.filter((r) => r.kind === "claims");
+  const r9c0 = await page.evaluate(() => { const c = (S.review.claims || []).find((x) => x.recheck); return c ? { first: c.recheck.first, model: c.recheck.model } : null; });
+  /* a second verdict that differs replaces the first and names both; earlier tests change single verdicts by hand, so this runs on its own batch */
+  state.recheckVerdict = "unsupported";
+  const r9c = await page.evaluate(async () => {
+    const c = (S.review.claims || []).find((x) => x.cited && x.keys.length && x.keys.some((k) => recHasText(recByKey(k))) && !/always invalid|fully resolved/.test(x.sentence));
+    if (!c) return null; const b = [Object.assign({}, c, { id: "rq1", sentence: c.sentence.replace(/\.$/, "") + " beyond any reasonable doubt." })];
+    const out = await checkClaimBatch(b, claimChunkCache(), null); const j = out[0];
+    return { first: j.recheck && j.recheck.first, v: j.verdict, model: j.recheck && j.recheck.model, com: j.comment_de };
+  });
+  state.recheckVerdict = null;
+  ok("R Kosten", "Zweites Urteil: Aussagen, die nicht gestützt oder vereinbar sind, prüft ein mittleres Modell erneut (Sonnet statt Haiku); weicht es ab, ersetzt es das erste, und der Kommentar nennt beide", rcq.length >= 1 && rcq.every((r) => r.model === "claude-sonnet-5-5" && r.cached) && rcl.length && rcl.every((r) => r.model === "claude-haiku-5-5") && r9c0 && r9c0.model === "claude-sonnet-5-5" && !!r9c0.first && r9c && r9c.first === "unverifiable" && r9c.v === "unsupported" && r9c.model === "claude-sonnet-5-5" && /Zweitprüfung Zweites Urteil durch Claude Sonnet 5\.5; erstes Urteil: nicht prüfbar\./.test(r9c.com || ""), JSON.stringify({ n: rcq.length, r9c0, r9c }));
+  const exq0 = state.requests.filter((r) => r.kind === "extract_recheck").length; state.recheckFixes = true;
+  const r9x = await page.evaluate(async () => { await new Promise((res) => run("Datenextraktion", (ctx) => extractCore(ctx, true), { kind: "extract" }).then(res)); const r = S.records.find((x) => /Testdatensatz 04/.test(x.title)); return r && r.extraction ? { rc: r.extraction.recheck, ev: (r.evidence || []).map((q) => q.vstatus) } : null; });
+  state.recheckFixes = false; const exq = state.requests.filter((r) => r.kind === "extract_recheck");
+  ok("R Kosten", "Zweite Extraktion: weniger als die Hälfte der Belege gefunden, ein mittleres Modell extrahiert neu; das Ergebnis ersetzt die erste Extraktion nur, wenn mehr Belege gefunden werden", exq0 >= 1 && exq.length > exq0 && exq.every((r) => r.model === "claude-sonnet-5-5") && r9x && r9x.rc && r9x.rc.before === 0 && r9x.rc.found >= 1 && r9x.ev.some((v) => v === "exact" || v === "close"), JSON.stringify({ exq0, n: exq.length, r9x }));
+  state.screenUnsure = true; const scq0 = state.requests.length;
+  const r9s = await page.evaluate(async () => { await new Promise((res) => run("Screening", (ctx) => screenCore(ctx, true), { kind: "screen" }).then(res)); const r = S.records.find((x) => /Testdatensatz 01/.test(x.title)); return r ? { dec: r.screen.decision, rc: r.screen.recheck } : null; });
+  state.screenUnsure = false; const scq = state.requests.slice(scq0);
+  ok("R Kosten", "Zweiter Blick: „unklar“ aus dem Screening mit Haiku entscheidet ein mittleres Modell neu; Screening und zweiter Blick mit Cache-Präfix", scq.some((r) => r.kind === "screen" && r.model === "claude-haiku-5-5" && r.cached) && scq.filter((r) => r.kind === "screen_recheck").length === 1 && scq.filter((r) => r.kind === "screen_recheck").every((r) => r.model === "claude-sonnet-5-5" && r.cached) && r9s && r9s.dec === "include" && r9s.rc && r9s.rc.first === "unsure", JSON.stringify({ r9s, k: scq.map((r) => r.kind + ":" + r.model) }));
   ok("Regression", "Keine JavaScript-Fehler im gesamten Durchlauf", !errs.length, errs.slice(0, 3).join(" || "));
   const bad = results.filter((r) => !r.ok);
   fs.writeFileSync(path.join(OUT, "results.json"), JSON.stringify({ at: new Date().toISOString(), passed: results.length - bad.length, total: results.length, results, metrics, mock: true }, null, 1));

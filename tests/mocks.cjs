@@ -7,6 +7,8 @@ const firstSentences = (t) => String(t).split(/(?<=[.!?])\s+/).filter(Boolean);
 
 function kindOf(prompt) {
   const k = [
+    /* v2.6: grouped section review (all reviewers in one call) and second passes with another model */
+    [/REVIEW SCOPE: SECTION GROUP/, "reviewer"], [/SECOND OPINION: A first check judged/, "claims_recheck"], [/SECOND LOOK: A first screening/, "screen_recheck"], [/SECOND EXTRACTION: In a first extraction/, "extract_recheck"],
     [/TASK: Check the frame of the manuscript/, "framing"], [/TASK: Score the frame of the manuscript/, "quality"],
     [/meticulous managing editor/, "verify"], [/A check of the revised section found/, "repair"], [/TASK: Revise the section/, "revise"],
     [/TASK: Condense this section/, "condense"], [/Expand it to about/, "expand"], [/TASK: Write the section/, "write"],
@@ -42,11 +44,13 @@ const TYPE_TO_SEV = (i) => ["major", "minor"][i] || "minor";
 
 function makeResponder(state) {
   return function respond(prompt) {
-    const kind = kindOf(prompt);
+    const kind0 = kindOf(prompt); const recheck = /_recheck$/.test(kind0);
+    /* a second pass answers in the format of the first pass */
+    const kind = recheck ? kind0.replace(/_recheck$/, "") : kind0;
     const cur = (prompt.match(/<<<\n([\s\S]*?)\n>>>/) || [])[1] || "";
     const sec = (prompt.match(/CURRENT TEXT OF THE SECTION "([^"]+)"/) || [])[1] || (prompt.match(/Write the section "([^"]+)"/) || [])[1] || (prompt.match(/^SECTION: (.+)$/m) || [])[1] || "";
     const role = (prompt.match(/You are Reviewer ([ABCX]) \(/) || [])[1] || "";
-    state.calls.push({ kind, sec, role, len: prompt.length, prompt });
+    state.calls.push({ kind: kind0, sec, role, len: prompt.length, prompt });
     switch (kind) {
       case "ping": return "OK";
       case "konzept": return JSON.stringify({ refined_question: state.question || "Testfrage", framework: "PEO", elements: [{ label: "Population", value: "Menschen mit lebenslanger kognitiver Beeinträchtigung" }], objectives: ["These entwickeln"], inclusion: ["Menschen mit intellektueller Beeinträchtigung", "Demenz oder kognitiver Abbau"], exclusion: ["Tierstudien"], notes_de: "Testantwort." });
@@ -55,14 +59,14 @@ function makeResponder(state) {
       case "screen": {
         if (state.truncateNextScreen) { state.truncateNextScreen = false; return '[{"key": "R1", "decision": "include", "relevance": 5, "design": "x", "reason_de": "ok"}, {"key": "R2", "decis'; }
         const items = [...prompt.matchAll(/^\[(R\d+)\] ([^|]+)\|/gm)].map((m) => ({ key: m[1], title: m[2] }));
-        return JSON.stringify(items.map((x) => { const i = fixIndex(x.title); return { key: x.key, decision: i >= 0 && i < 11 ? "include" : "exclude", relevance: i >= 0 ? 5 : 1, design: i >= 0 ? "study" : "", reason_de: i >= 0 ? "passt zur Frage" : "anderes Thema" }; }));
+        return JSON.stringify(items.map((x) => { const i = fixIndex(x.title); return { key: x.key, decision: state.screenUnsure && !recheck && i === 0 ? "unsure" : i >= 0 && i < 11 ? "include" : "exclude", relevance: i >= 0 ? 5 : 1, design: i >= 0 ? "study" : "", reason_de: i >= 0 ? "passt zur Frage" : "anderes Thema" }; }));
       }
       case "extract": {
         const blocks = prompt.split("=== [").slice(1);
         return JSON.stringify(blocks.map((b) => {
           const key = b.match(/^(R\d+)\]/)[1]; const i = fixIndex(b); const ab = (b.match(/\[A \| Abstract\] ([^\n]+)/) || [])[1] || ""; const ss = firstSentences(ab);
           const lvl = (FIX[i] || {})._level || "other"; const des = (FIX[i] || {})._design || "other";
-          const ev = i === 3 ? [{ claim: "x", quote: "This passage does not appear in the source text at all.", passage: "A" }] : [{ claim: "Kernbefund", quote: (ss[0] || "").replace(/\.$/, ""), passage: "A" }, { claim: "Zweiter Befund", quote: (ss[1] || "").replace(/\.$/, ""), passage: "A" }];
+          const ev = i === 3 && !(recheck && state.recheckFixes) ? [{ claim: "x", quote: "This passage does not appear in the source text at all.", passage: "A" }] : [{ claim: "Kernbefund", quote: (ss[0] || "").replace(/\.$/, ""), passage: "A" }, { claim: "Zweiter Befund", quote: (ss[1] || "").replace(/\.$/, ""), passage: "A" }];
           return { key, design: des, evidence_level: lvl, rigour: 3, rigour_notes: "Test", setting: "community", sample: "N = " + (50 + i * 10) + " adults", population_detail: "adults with intellectual disability", intervention_or_concept: "dementia risk prediction", comparator: "none", outcomes_measures: "cognitive decline", main_findings: ss[0] || "", limitations: "small sample", relevance_de: "zentral", evidence: ev };
         }));
       }
@@ -137,8 +141,17 @@ function makeResponder(state) {
         return JSON.stringify({ points: Array.from({ length: n }, (x, i) => ({ n: i + 1, status: firstPartial && i === 0 ? "partial" : "resolved", note_de: "geprüft" })), content_lost: [], new_redundancy: [], language_problems: [], citation_problems: [], weakened: state.verifyWeakened || [], summary_de: "Prüfung abgeschlossen." });
       }
       case "reviewer": {
-        const scope = /REVIEW SCOPE: ONE SECTION/.test(prompt) ? "section" : /REVIEW SCOPE: MANUSCRIPT MAP/.test(prompt) ? "global" : "whole";
+        const scope = /REVIEW SCOPE: ONE SECTION/.test(prompt) ? "section" : /REVIEW SCOPE: SECTION GROUP/.test(prompt) ? "group" : /REVIEW SCOPE: MANUSCRIPT MAP/.test(prompt) ? "global" : "whole";
         const plain = (t) => String(t || "").replace(/\s*\[n?@[^\]]*\]/g, "").split(/\s+/).filter(Boolean);
+        if (scope === "group") {
+          /* v2.6 group pass for all reviewers: as in 2.5, only reviewer A or X finds something, only in the first section of the manuscript */
+          const roles = [...((prompt.split("FOCI:\n")[1] || "").split("\n\n")[0].matchAll(/^- ([ABCX]): /gm))].map((m) => m[1]);
+          const secs = [...prompt.matchAll(/^SECTION UNDER REVIEW: (.+?) \[role:[^\n]*\nSECTION TEXT:\n<<<\n([\s\S]*?)\n>>>/gm)].map((m) => ({ head: m[1], text: m[2] }));
+          state.groupCalls = (state.groupCalls || []).concat([{ roles, secs: secs.map((x) => x.head) }]);
+          const ro = roles.find((r) => r === "A" || r === "X");
+          if (/This is the first section of the manuscript\./.test(prompt) && ro && secs.length) return JSON.stringify({ issues: [{ role: ro, section: secs[0].head, severity: "minor", clear: true, quote: plain(secs[0].text).slice(0, 8).join(" "), issue_de: "Kausale Formulierung gleich zu Beginn des Abschnitts.", rationale_de: "Abschnittsbefund " + ro, suggestion_de: "Assoziativ formulieren.", criterion: "" }] });
+          return JSON.stringify({ issues: [] });
+        }
         if (scope === "section") {
           /* section pass: only reviewers A and X find something, and only in the first section; its quote overlaps the first point of the global pass */
           const text = (prompt.match(/SECTION TEXT:\n<<<\n([\s\S]*?)\n>>>/) || [])[1] || "";
@@ -168,6 +181,8 @@ function makeResponder(state) {
         return JSON.stringify(claims.map((c) => {
           const plain = c.s.replace(/\s*\[n?@[^\]]*\]/g, "").replace(/\.$/, "").trim();
           /* v2.6: verdicts set by a test for marked sentences */
+          /* v2.6: a test can let the second verdict differ from the first */
+          if (recheck && state.recheckVerdict) return { id: c.id, verdict: state.recheckVerdict, claim_type: "empirical", flags: [], key: c.key, passage_id: "", passage: "", comment_de: "Zweitprüfung" };
           const ov = (state.claimVerdicts || []).find(([m]) => c.s.includes(m));
           if (ov) return Object.assign({ id: c.id, claim_type: "empirical", flags: [], key: c.key, passage_id: "", passage: "", comment_de: "Testurteil" }, ov[1]);
           if (/always invalid/.test(c.s)) return { id: c.id, verdict: "supported", claim_type: "empirical", flags: [], key: c.key, passage_id: "A", passage: "Prediction models are always invalid for this group", comment_de: "stützt" };

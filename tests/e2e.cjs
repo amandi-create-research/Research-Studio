@@ -207,7 +207,7 @@ const respond = makeResponder(state);
   state.cutFirstReviewer = true;
   await page.evaluate(() => approveAndContinue("manuskript")); await idle();
   a = await drive("pruefung");
-  const rv = await page.evaluate(() => { const r = S.review; const P0 = r.panel; return { mode: P0.mode, roles: Object.keys(P0.reviewers), plan: P0.editor.plan.map((x) => ({ id: x.id, sel: x.selected, done: x.done, rev: x.rev && x.rev.status, from: x.from })), conflicts: P0.editor.conflicts.length, dnc: P0.editor.do_not_change.length, revs: (r.revisions || []).map((x) => ({ h: x.heading, st: x.status, wb: x.wordsBefore, wa: x.wordsAfter, b: x.budget })), claims: visibleClaims().map((c) => ({ v: c.verdict, s: c.sentence.slice(0, 60), cited: c.cited, basis: c.basis })), allClaims: (r.claims || []).length, autoRounds: r.autoRounds, cost: S.project.usage }; });
+  const rv = await page.evaluate(() => { const r = S.review; const P0 = r.panel; return { mode: P0.mode, roles: Object.keys(P0.reviewers), plan: P0.editor.plan.map((x) => ({ id: x.id, sel: x.selected, done: x.done, rev: x.rev && x.rev.status, from: x.from })), conflicts: P0.editor.conflicts.length, dnc: P0.editor.do_not_change.length, revs: (r.revisions || []).map((x) => ({ h: x.heading, st: x.status, wb: x.wordsBefore, wa: x.wordsAfter, b: x.budget, t: Number((S.project.outline.find((s) => s.id === x.sid) || {}).target_words) || 0 })), claims: visibleClaims().map((c) => ({ v: c.verdict, s: c.sentence.slice(0, 60), cited: c.cited, basis: c.basis })), allClaims: (r.claims || []).length, autoRounds: r.autoRounds, cost: S.project.usage }; });
   ok("G Begutachtung", "Wissenschaftliches Gutachten: Rollen A und B unabhängig, danach Herausgeber; Revisionsplan mit Quellen-IDs", rv.mode === "scientific" && rv.roles.sort().join() === "A,B" && rv.plan.length === 3 && rv.plan[0].from.join() === "A1,B1", JSON.stringify(rv.plan));
   const revCalls = state.calls.filter((c) => c.kind === "reviewer"); const cutRole = revCalls[0].role; const revReqs = state.requests.filter((r) => r.kind === "reviewer" && r.role === cutRole);
   ok("A Orchestrierung", "Leere, abgeschnittene Gutachterantwort wird einmal mit verdoppeltem Spielraum wiederholt", revCalls[0].cut && revReqs.length >= 2 && revReqs[1].max_tokens === revReqs[0].max_tokens * 2, revReqs.map((r) => r.max_tokens).join(" → "));
@@ -215,7 +215,7 @@ const respond = makeResponder(state);
   const idleSec = await page.evaluate(() => S.settings.idleTimeoutSec || 900);
   ok("G Stabilität", "Gutachten: mittlere Denkstufe, 8000 sichtbare + 6000 Denk-Tokens, zusammengefasste Denkanzeige hält den Datenstrom aktiv; Zeitlimit ohne Datenfluss 900 s", rq.effort === "medium" && rq.max_tokens === 14000 && rq.thinking && rq.thinking.display === "summarized" && idleSec === 900, JSON.stringify({ effort: rq.effort, max: rq.max_tokens, thinking: rq.thinking, idleSec }));
   ok("G Begutachtung", "Herausgeber: Widerspruch zwischen Gutachtern bleibt sichtbar, ein Kommentar bewusst nicht übernommen; nur gravierend-eindeutige Punkte vorausgewählt", rv.conflicts === 1 && rv.dnc === 1 && rv.plan[0].sel && !rv.plan[1].sel && !rv.plan[2].sel);
-  ok("G Revision", "Ausgewählter Punkt gezielt überarbeitet, unabhängig geprüft (seit 2.6: Teilbehebung ohne Inhaltsverlust angenommen) und erst dann erledigt; Abschnitt nicht länger", rv.plan[0].done && rv.plan[0].rev === "verified" && rv.revs.length >= 1 && rv.revs.every((x) => x.st === "rejected" || x.wa <= x.wb), JSON.stringify(rv.revs));
+  ok("G Revision", "Ausgewählter Punkt gezielt überarbeitet, unabhängig geprüft (seit 2.6: Teilbehebung ohne Inhaltsverlust angenommen) und erst dann erledigt; Abschnitt im Revisionsbudget (seit 2.6: höchstens 5 % über dem Wortziel, solange das Manuskript im Ziel bleibt)", rv.plan[0].done && rv.plan[0].rev === "verified" && rv.revs.length >= 1 && rv.revs.every((x) => x.st === "rejected" || (x.wa <= x.b && x.b <= Math.max(x.wb, Math.round(x.t * 1.05)))), JSON.stringify(rv.revs));
   const cv = (v) => rv.claims.filter((c) => c.v === v).length;
   if (process.env.DEBUG) console.log("DEBUG uncited:", JSON.stringify(await page.evaluate(() => ({ uncited: (S.review.claims || []).filter((c) => !c.cited).map((c) => [c.verdict, c.sentence.slice(0, 50)]), sec0: S.sections[S.project.outline[0].id].text.slice(0, 400), kinds: null }))), JSON.stringify(state.calls.reduce((m, c) => { m[c.kind] = (m[c.kind] || 0) + 1; return m; }, {})));
   ok("C Aussagen", "Alle substanziellen Aussagen erhalten einen Status, auch Sätze ohne Zitation", rv.claims.length >= 20 && rv.claims.every((c) => c.v) && cv("unsupported") >= 1 && cv("interpretation_unlabeled") >= 1, JSON.stringify({ n: rv.claims.length, all: rv.allClaims, sup: cv("supported"), uns: cv("unsupported"), unl: cv("interpretation_unlabeled"), con: cv("contradicted"), unv: cv("unverifiable") }));
@@ -847,6 +847,89 @@ const respond = makeResponder(state);
   });
   ok("P Aussagen", "Sätze ohne Zitation: Kennzeichnung nur, wenn eine strittige empirische Behauptung als Tatsache erscheint; die eigene Argumentation (auch Zusammenfassung in Einleitung, Diskussion, Fazit) bleibt ohne Kennzeichnung", pq5.k === "argument,interpretation_unlabeled,interpretation,unsupported,none,argument" && pq5.sel === "false,true,true", JSON.stringify(pq5));
   ok("P Aussagen", "Anweisung für markierte Aussagen: nur die Abweichung korrigieren, Aussagekraft behalten, präzisieren statt abschwächen, höchstens eine einschränkende Wendung", pq5.ins.includes("ist überdehnt (kausal formuliert). Korrigiere nur die genannte Abweichung (Zahl, Population, Kausalsprache oder Widerspruch). Behalte die Aussagekraft und das Argument. Präzisiere statt abzuschwächen: nenne Population, Design oder Größenordnung. Füge keine pauschale Einschränkung hinzu, höchstens eine einschränkende Wendung."), pq5.ins);
+  /* ===================== v2.6 Part 3: the revision protects the argument ===================== */
+  const q1 = await page.evaluate(() => {
+    const sec = S.project.outline.find(isWritable);
+    const pr = promptRevise(S.project, sec, "Erster Absatz [@R1].", "1. Punkt", "(none)", { budget: 200 });
+    const parts = pr.split("\n\n"); const iScope = parts.findIndex((x) => x.startsWith("SCOPE (strict):"));
+    return { strength: iScope > 0 && parts[iScope + 1] === STRENGTH_RULES, fit: pr.includes(CLAIM_FIT_RULE), text: STRENGTH_RULES.startsWith("PRESERVE THE ARGUMENT: Keep the argumentative force of the section. Fix the specific problem by precise scoping (population, setting, design, magnitude), not by general hedging.") && STRENGTH_RULES.endsWith("To make room, cut repetitions and announcements only, never arguments."), budget: /cutting repetitions, announcements and filler words/.test(pr) && !/restated findings/.test(pr) };
+  });
+  ok("Q Aussagekraft", "promptRevise enthält STRENGTH_RULES direkt nach SCOPE und CLAIM_FIT_RULE; Platz schaffen nur Wiederholungen, Ankündigungen und Füllwörter", q1.strength && q1.fit && q1.text && q1.budget, JSON.stringify(q1));
+  const QP1 = "Prediction models for dementia were developed in samples that exclude adults with intellectual disability [@R1]. This exclusion may limit their validity for this group.";
+  const QP2 = "Adults with Down syndrome develop Alzheimer pathology decades earlier than the general population [@R2]. Screening instruments could miss the change from a lifelong baseline.";
+  const QP3 = "Therefore, clinicians need instruments that are validated in this population [@R3]. Informant reports alone suggest a decline only late in its course.";
+  const q2 = await page.evaluate(([P1, P2, P3]) => {
+    const before = [P1, P2, P3].join("\n\n"); const plan = paragraphPlan(before, [{ item: { id: "E1", quote: "were developed in samples that exclude adults" } }]);
+    const A1 = P1.replace("exclude adults", "systematically exclude adults");
+    const a = protectParagraphs(before, [A1, P2, P3.replace("Therefore, clinicians", "Clinicians therefore").replace("alone suggest", "alone show")].join("\n\n"), plan);
+    const b = protectParagraphs(before, [A1, P2.replace("Adults with Down syndrome", "Moreover, adults with Down syndrome"), P3].join("\n\n"), plan);
+    const c = protectParagraphs(before, [A1, P2.replace("decades earlier", "possibly somewhat earlier"), P3].join("\n\n"), plan);
+    const d = protectParagraphs(before, [A1, P3].join("\n\n"), plan);
+    const none = paragraphPlan(before, [{ item: { id: "E2", quote: "", issue_de: "Allgemein." } }]);
+    return { affected: [...plan.affected].join(), a: { restored: a.restored.map((x) => x.kind).join(), p3: a.text.split("\n\n")[2] === P3, p1: a.text.includes("systematically exclude") }, b: { kept: b.kept, moreover: b.text.includes("Moreover, adults"), restored: b.restored.length }, c: { restored: c.restored.map((x) => x.kind).join(), p2: c.text.split("\n\n")[1] === P2 }, d: { restored: d.restored.map((x) => x.kind).join(), n: d.text.split("\n\n").length }, none: none.skipped };
+  }, [QP1, QP2, QP3]);
+  ok("Q Aussagekraft", "Absatzschutz: ein simulierter Revisionstext, der einen nicht betroffenen Absatz ändert, wird für diesen Absatz wörtlich wiederhergestellt; der betroffene Absatz behält die Änderung", q2.affected === "0" && q2.a.restored === "changed" && q2.a.p3 && q2.a.p1 && q2.d.restored === "deleted" && q2.d.n === 3, JSON.stringify(q2));
+  ok("Q Aussagekraft", "Absatzschutz, Ausnahme: nur die Anschlussformulierung im ersten Satz nach einem geänderten Absatz bleibt; eine Abschwächung im selben Satz wird zurückgesetzt; ohne auffindbare Textstelle kein Absatzschutz", q2.b.kept === 1 && q2.b.moreover && q2.b.restored === 0 && q2.c.restored === "changed" && q2.c.p2 && /ohne auffindbare Textstelle/.test(q2.none), JSON.stringify(q2));
+  const q3 = await page.evaluate(([P1, P2, P3]) => {
+    const before = [P1, P2, P3].join("\n\n");
+    const doubled = [P1, P2.replace("decades earlier", "possibly decades earlier").replace("could miss", "might perhaps miss"), P3.replace("suggest a decline", "seem to suggest a decline")].join("\n\n");
+    const en = hedgeStats(before, "en"), en2 = hedgeStats(doubled, "en"), de = hedgeStats("Die Daten deuten darauf hin, dass die Wirkung möglicherweise eher gering ist; sie könnte vermutlich tendenziell schwanken.", "de");
+    const it = (issue, sug) => [{ item: { issue_de: issue, suggestion_de: sug } }];
+    return { en: en.hits, en2: en2.hits, de: de.hits, terms: Object.keys(de.terms).sort().join(","), flag: hedgeCheck(before, doubled, "en", false).flag, asked: hedgeCheck(before, doubled, "en", true).flag, small: hedgeCheck(before, P1.replace("exclude", "may exclude") + "\n\n" + P2 + "\n\n" + P3, "en", false).flag,
+      q: [asksQualification(it("Kausale Formulierung trotz Beobachtungsdaten.", "Assoziativ formulieren.")), asksQualification(it("Redundanz zwischen zwei Absätzen.", "Zweiten Absatz straffen.")), asksQualification([{ item: { verdict: "overstated" } }]), asksQualification([{ item: { verdict: "contradicted" } }]), asksQualification(null, "Bitte die Limitationen ergänzen")].join() };
+  }, [QP1, QP2, QP3]);
+  ok("Q Aussagekraft", "hedgeStats zählt Abschwächungen (Deutsch und Englisch); doppelte Dichte ohne entsprechende Anweisung wird markiert, mit Anweisung oder bei einem einzelnen Zusatz nicht", q3.en === 3 && q3.en2 === 6 && q3.de === 6 && q3.flag && !q3.asked && !q3.small && q3.q === "true,false,true,false,true", JSON.stringify(q3));
+  /* end to end: one section with three paragraphs, one reviewer point in the first */
+  const qSetup = async () => page.evaluate(([P1, P2, P3]) => {
+    const sec = S.project.outline.filter(isWritable)[1]; const old = S.sections[sec.id].text;
+    setSectionText(sec.id, [P1, P2, P3].join("\n\n"), "Testfassung"); return { sid: sec.id, heading: sec.heading, old };
+  }, [QP1, QP2, QP3]);
+  const qs = await qSetup();
+  state.reviseOverride = (cur) => cur.includes("were developed in samples") ? cur.replace("exclude adults", "systematically exclude adults").replace("Therefore, clinicians", "Clinicians therefore") : null;
+  const q4 = await page.evaluate(async ([sid, P3]) => {
+    const sec = S.project.outline.find((x) => x.id === sid); const n0 = S.log.entries.length;
+    const item = { id: "QX1", severity: "major", section: sec.heading, quote: "were developed in samples that exclude adults", issue_de: "Präzisieren, welche Stichproben gemeint sind.", suggestion_de: "Stichproben benennen." };
+    const rep = await reviseCore(sec, "1. " + item.issue_de, new AbortController().signal, () => {}, "Test Absatzschutz", { items: [{ item, txt: item.issue_de + " Betroffene Stelle: \"" + item.quote + "\"" }] });
+    const t = S.sections[sid].text; const card = revisionCard(rep).textContent;
+    return { status: rep.status, restored: rep.protect && rep.protect.restored.map((x) => x.kind).join(), p3: t.split("\n\n")[2] === P3, p1: t.includes("systematically exclude"), card: /Aussagekraft erhalten/.test(card) && /Absatzschutz/.test(card) && /1 nicht betroffener Absatz wörtlich wiederhergestellt/.test(card), log: S.log.entries.slice(n0).some((e) => /Absatzschutz: 1 Absatz wörtlich wiederhergestellt/.test(e.text)), weak: rep.weakened.length, protectPrompt: true };
+  }, [qs.sid, QP3]);
+  const q4p = (state.calls.filter((c) => c.kind === "revise").pop() || {}).prompt || "";
+  ok("Q Aussagekraft", "Revision im Ablauf: nicht betroffener Absatz wird wiederhergestellt; Wiederherstellung im Revisionsprotokoll und Projektprotokoll; Chip „Aussagekraft erhalten“", q4.restored === "changed" && q4.p3 && q4.p1 && q4.card && q4.log && q4.weak === 0 && q4p.includes("PRESERVE THE ARGUMENT: Keep the argumentative force of the section.") && /restored verbatim after the revision/.test(q4p), JSON.stringify(q4));
+  /* hedging doubled without an instruction that asks for it: status "abgeschwächt", hint and "Rücknehmen" */
+  await qSetup();
+  state.reviseOverride = (cur) => cur.includes("were developed in samples") ? cur.replace("decades earlier", "possibly decades earlier").replace("could miss the change from a lifelong baseline.", "might perhaps miss the change from a lifelong baseline. This may possibly reflect diagnostic overshadowing.").replace("alone suggest", "alone seem to suggest") : null;
+  const q5 = await page.evaluate(async ([sid, P1, P2, P3]) => {
+    const sec = S.project.outline.find((x) => x.id === sid); const lang0 = S.project.lang; S.project.lang = "en";
+    const item = { id: "QX2", severity: "minor", section: sec.heading, quote: "Screening instruments could miss the change", issue_de: "Redundanz zwischen zwei Absätzen.", suggestion_de: "Zweiten Absatz straffen." };
+    const rep = await reviseCore(sec, "1. " + item.issue_de, new AbortController().signal, () => {}, "Test Abschwächung", { items: [{ item, txt: item.issue_de }] }).finally(() => { S.project.lang = lang0; });
+    S.stage = "manuskript"; render(); await new Promise((r) => setTimeout(r, 80));
+    const card = revisionCard(rep); const btns = [...card.querySelectorAll("button")].map((b) => b.textContent.trim());
+    const note = document.querySelector("#wk-" + sid); const noteTxt = note ? note.textContent : "";
+    const hedged = S.sections[sid].text.includes("possibly decades earlier");
+    const ub = document.querySelector("#wku-" + sid); const ubOk = !!ub && ub.textContent.trim() === "Rücknehmen"; if (ub && !ub.disabled) ub.click(); else undoWeakened(sec); await new Promise((r) => setTimeout(r, 80));
+    return { status: rep.status, applied: rep.applied !== false, hedge: rep.hedge, n: rep.weakened.length, chip: /abgeschwächt \(\d+ Sätze\)/.test(card.textContent), hint: /Abgeschwächt\./.test(card.textContent), btns, note: /Abgeschwächt\./.test(noteTxt) && ubOk, hedged, undone: S.sections[sid].text === [P1, P2, P3].join("\n\n") && !S.sections[sid].weakened };
+  }, [qs.sid, QP1, QP2, QP3]);
+  ok("Q Aussagekraft", "Revisionstext mit doppelter Abschwächungsdichte ohne entsprechende Anweisung erhält „abgeschwächt“ mit Hinweis, Chip „abgeschwächt (n Sätze)“ und Schaltfläche „Rücknehmen“; Rücknehmen stellt den Text wieder her", q5.status === "weakened" && q5.applied && q5.hedge.flag && q5.n >= 2 && q5.chip && q5.hint && q5.btns.includes("Rücknehmen") && q5.note && q5.hedged && q5.undone, JSON.stringify(q5));
+  /* autopilot: a verification with an entry in "weakened" prevents the adoption */
+  await qSetup();
+  state.reviseOverride = (cur) => cur.includes("were developed in samples") ? cur.replace("Adults with Down syndrome develop", "Adults with Down syndrome tend to develop") : null;
+  state.verifyWeakened = ["Adults with Down syndrome tend to develop"];
+  const q6 = await page.evaluate(async ([sid, P1, P2, P3]) => {
+    const sec = S.project.outline.find((x) => x.id === sid); const rv = S.review; const keepRounds = rv.autoRounds;
+    const sel = [...reviewIssues(), ...visibleClaims()].filter((x) => x.selected && !x.done); sel.forEach((x) => { x.selected = false; });
+    const item = { id: "EQ1", priority: 99, severity: "critical", clear: true, section: sec.heading, quote: "Adults with Down syndrome develop Alzheimer pathology", issue_de: "Zahl der Jahre angeben.", suggestion_de: "Größenordnung nennen.", selected: true, done: false };
+    rv.panel.editor.plan.push(item);
+    try {
+      await applyRevisionsCore({ signal: new AbortController().signal, update: () => {} }, { auto: true });
+      const rep = rv.revisions[0]; const s = S.sections[sid]; const card = revisionCard(rep).textContent;
+      return { status: rep.status, applied: rep.applied, kept: s.text === [P1, P2, P3].join("\n\n"), item: { done: item.done, selected: item.selected, rev: item.rev && item.rev.status }, hist: /verworfene Revision · abgeschwächt/.test((s.history[0] || {}).note || ""), card: /abgeschwächt, nicht übernommen/.test(card) && /abgeschwächt \(1 Satz\)/.test(card), pending: pendingRevisionItems(false).includes(item), retry: autoRetryable(item) };
+    } finally { rv.panel.editor.plan = rv.panel.editor.plan.filter((x) => x !== item); sel.forEach((x) => { x.selected = true; }); rv.autoRounds = keepRounds; }
+  }, [qs.sid, QP1, QP2, QP3]);
+  state.verifyWeakened = null; state.reviseOverride = null;
+  ok("Q Aussagekraft", "Autopilot: Eine Verifikationsantwort mit einem Eintrag in „weakened“ verhindert die Übernahme; der Abschnitt behält den Text vor der Revision, der Punkt bleibt offen und wird nicht automatisch wiederholt", q6.status === "weakened" && q6.applied === false && q6.kept && !q6.item.done && q6.item.selected && q6.item.rev === "weakened" && q6.hist && q6.card && q6.pending && !q6.retry, JSON.stringify(q6));
+  const q7 = await page.evaluate(() => { const k = S.settings.revBudget; S.settings.revBudget = "nogrowth"; const sec = { id: "x", target_words: 400 }; const r = [revisionBudget(sec, 380, "review", 200), revisionBudget(sec, 380, "review", 10), revisionBudget(sec, 380, "review", -50), revisionBudget(sec, 380, "manual", 200)].join(); S.settings.revBudget = k; return r; });
+  ok("Q Aussagekraft", "Wortbudget: Revision darf einen Abschnitt bis 5 % über sein Wortziel bringen, solange das Manuskript insgesamt im Ziel bleibt", q7 === "420,390,380,440", q7);
+  await page.evaluate(([sid, old]) => { setSectionText(sid, old, "nach Test wiederhergestellt"); S.stage = "pruefung"; render(); }, [qs.sid, qs.old]);
   ok("Regression", "Keine JavaScript-Fehler im gesamten Durchlauf", !errs.length, errs.slice(0, 3).join(" || "));
   const bad = results.filter((r) => !r.ok);
   fs.writeFileSync(path.join(OUT, "results.json"), JSON.stringify({ at: new Date().toISOString(), passed: results.length - bad.length, total: results.length, results, metrics, mock: true }, null, 1));

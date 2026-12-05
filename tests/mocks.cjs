@@ -124,6 +124,7 @@ function makeResponder(state) {
       case "condense": { const budget = Number((prompt.match(/may have at most (\d+) words/) || [])[1]); return condense(cur, Math.round(budget * 0.97)); }
       case "expand": return cur + "\n\nA further qualification follows from the design of the studies [@" + ((cur.match(/@(R\d+)/) || [])[1] || "R1") + "].";
       case "revise": {
+        if (state.reviseOverride) { const o = state.reviseOverride(cur, prompt); if (o != null) return o; }
         const ps = cur.split(/\n\s*\n/); const k = (cur.match(/@(R\d+)/) || [])[1] || "R1";
         ps[0] = ps[0].replace(/^(\S+)/, "Notably, $1");
         ps[ps.length - 1] += " The statement is now qualified with respect to design and sample size [@" + k + "].";
@@ -133,7 +134,7 @@ function makeResponder(state) {
       case "verify": {
         const n = ((prompt.split("REVIEWER POINTS THAT HAD TO BE ADDRESSED:\n")[1] || "").split("\n\nTEXT BEFORE")[0].match(/^\d+\. /gm) || [1]).length;
         state.verifyCount = (state.verifyCount || 0) + 1; const firstPartial = state.verifyPartialOnce && !state.verifyPartialDone; if (firstPartial) state.verifyPartialDone = true;
-        return JSON.stringify({ points: Array.from({ length: n }, (x, i) => ({ n: i + 1, status: firstPartial && i === 0 ? "partial" : "resolved", note_de: "geprüft" })), content_lost: [], new_redundancy: [], language_problems: [], citation_problems: [], summary_de: "Prüfung abgeschlossen." });
+        return JSON.stringify({ points: Array.from({ length: n }, (x, i) => ({ n: i + 1, status: firstPartial && i === 0 ? "partial" : "resolved", note_de: "geprüft" })), content_lost: [], new_redundancy: [], language_problems: [], citation_problems: [], weakened: state.verifyWeakened || [], summary_de: "Prüfung abgeschlossen." });
       }
       case "reviewer": {
         const scope = /REVIEW SCOPE: ONE SECTION/.test(prompt) ? "section" : /REVIEW SCOPE: MANUSCRIPT MAP/.test(prompt) ? "global" : "whole";

@@ -1857,14 +1857,18 @@ const wordTol = () => { const v = Number(S.settings && S.settings.wordTol); retu
 const secTarget = (sec) => Math.max(50, Number(sec && sec.target_words) || 400);
 const secLimit = (sec) => Math.round(secTarget(sec) * (1 + wordTol()));
 /* Largest number of words a section may have after a revision. Manual revisions never push a section over its limit and never
-   lengthen a section that is already over it. Reviewer revisions follow the setting: no growth (default), up to the target, or up to the limit. */
-function revisionBudget(sec, curWords, mode) {
+   lengthen a section that is already over it. Reviewer revisions follow the setting: no growth (default), up to the target, or up to the limit.
+   v2.6: a reviewer revision may in addition bring a section up to 5 % over its target, as long as the manuscript as a whole stays within
+   its target (msSlack: words the manuscript has left until its target). */
+const REV_GROWTH = 0.05;
+function revisionBudget(sec, curWords, mode, msSlack) {
   const limit = secLimit(sec); const cur = Math.max(1, Number(curWords) || 0);
   if (mode !== "review") return Math.max(limit, cur);
   const rb = (S.settings && S.settings.revBudget) || "nogrowth";
-  if (rb === "limit") return limit;
-  if (rb === "target") return Math.min(limit, Math.max(cur, secTarget(sec)));
-  return Math.min(limit, cur);
+  const base = rb === "limit" ? limit : rb === "target" ? Math.min(limit, Math.max(cur, secTarget(sec))) : Math.min(limit, cur);
+  const room = Math.floor(Number(msSlack) || 0);
+  const grow = room > 0 ? Math.min(Math.round(secTarget(sec) * (1 + REV_GROWTH)), cur + room) : 0;
+  return Math.max(base, grow);
 }
 const BUDGET_NOTE_RE = /\n*[ \t]*\[\[\s*BUDGET[- ]?(?:HINWEIS|NOTE)\s*:\s*([\s\S]*?)\]\]\s*$/i;
 function splitBudgetNote(text) {
@@ -1906,6 +1910,135 @@ function changeStats(before, after) {
   return { parasBefore: A.length, parasAfter: B.length, parasUnchanged: B.filter((x) => setA.has(normForMatch(x))).length, sentences: sB.length, changedSentences: sB.filter((x) => !sA.has(normForMatch(x))) };
 }
 const countMarkers = (t) => (String(t || "").match(/\[(Beleg|Angabe) fehlt\]/g) || []).length;
+
+/* ================= v2.6 (part 3): the revision protects the argument ================= */
+/* 3.3 General hedging: hits per 100 words. A rise of more than 30 % (and at least two more hits) without an instruction that asks for
+   qualification marks a revision as "abgeschwächt". */
+const HEDGE_TERMS = {
+  de: ["möglicherweise", "womöglich", "vielleicht", "eventuell", "vermutlich", "mutmaßlich", "wahrscheinlich", "gegebenenfalls", "unter Umständen", "könnte", "könnten", "dürfte", "dürften", "scheint", "scheinen", "deutet darauf hin", "deuten darauf hin", "legt nahe", "legen nahe", "lässt vermuten", "lassen vermuten", "gewisse", "gewissen", "gewisser", "gewisses", "gewissem", "tendenziell", "eher", "ansatzweise"],
+  en: ["may", "might", "could", "possibly", "perhaps", "potentially", "presumably", "probably", "arguably", "conceivably", "appear", "appears", "seem", "seems", "suggest", "suggests", "suggested", "tentative", "tentatively", "to some extent", "to a certain extent", "to some degree", "somewhat"],
+};
+const HEDGE_RISE = 0.3; const HEDGE_MIN_ADDED = 2;
+const hedgeReCache = {};
+function hedgeRe(lang) {
+  const l = lang === "de" ? "de" : "en";
+  return hedgeReCache[l] || (hedgeReCache[l] = new RegExp("(^|[^\\p{L}\\p{N}])(" + HEDGE_TERMS[l].slice().sort((a, b) => b.length - a.length).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "\\s+")).join("|") + ")(?![\\p{L}\\p{N}])", "giu"));
+}
+function hedgeStats(text, lang) {
+  const t = String(text || "").replace(/\[n?@[^\]]*\]/g, " "); const w = words(t);
+  const hits = [...t.matchAll(hedgeRe(lang))].map((m) => m[2].toLowerCase().replace(/\s+/g, " "));
+  const terms = {}; hits.forEach((x) => { terms[x] = (terms[x] || 0) + 1; });
+  return { hits: hits.length, words: w, per100: w ? hits.length * 100 / w : 0, terms };
+}
+/* instructions that ask for qualification (then a rise of hedging is expected and not flagged) */
+const QUALIFY_RE = /einschränk|limitation|abschwäch|relativier|vorsichtig|zurückhaltend|unsicherheit|überdehnt|überzogen|zu stark|zu weit|zu deutlich|zu pauschal|verallgemeiner|generalisier|kausal|hedg|caveat|qualif|overstat|tone down|soften|uncertain|caution|causal/i;
+function asksQualification(items, instruction) {
+  if (!items) return QUALIFY_RE.test(String(instruction || ""));
+  return items.some(({ item: x }) => x.verdict ? (x.verdict === "overstated" || x.verdict === "interpretation_unlabeled") : QUALIFY_RE.test((x.issue_de || "") + " " + (x.suggestion_de || "")));
+}
+function hedgeCheck(before, after, lang, asked) {
+  const b = hedgeStats(before, lang); const a = hedgeStats(after, lang);
+  const rise = b.per100 ? (a.per100 - b.per100) / b.per100 : (a.hits ? Infinity : 0);
+  const flag = !asked && rise > HEDGE_RISE && a.hits - b.hits >= HEDGE_MIN_ADDED;
+  const old = new Set(sentencesOf(before).map(normForMatch)); const re = hedgeRe(lang);
+  const sentences = flag ? sentencesOf(after).filter((x) => !old.has(normForMatch(x)) && [...x.matchAll(re)].length) : [];
+  return { before: Math.round(b.per100 * 10) / 10, after: Math.round(a.per100 * 10) / 10, hitsBefore: b.hits, hitsAfter: a.hits, rise: Number.isFinite(rise) ? Math.round(rise * 100) : null, asked: !!asked, flag, sentences };
+}
+const fmt1 = (x) => String(Math.round((Number(x) || 0) * 10) / 10).replace(".", ",");
+/* 3.2 Paragraph protection. A paragraph that no instruction concerns (no quoted passage and no affected sentence lies in it) and that
+   the revision changed anyway is restored verbatim. Exception: the first sentence directly after a changed paragraph, if only the
+   connecting wording was adapted. An instruction without a passage that can be found in the text may concern any paragraph; then
+   the protection is not applied to this section and the protocol says so. */
+const textChunks = (t) => String(t || "").replace(/\r/g, "").split(/\n\s*\n/).map((c) => c.trim()).filter(Boolean);
+const isHeadChunk = (c) => /^#{2,4}\s/.test(c);
+const plainQ = (t) => normQ(String(t || "").replace(/\[n?@[^\]]*\]/g, " "));
+function anchorScore(anchor, chunk) {
+  const parts = String(anchor || "").split(/\.\.\.|…|\[\.\.\.\]|\[…\]/).map(plainQ).filter((x) => x.split(" ").length >= 3);
+  if (!parts.length) return 0; const c = plainQ(chunk);
+  if (parts.some((x) => c.includes(x))) return 1;
+  const g = new Set(); const cw = c.split(" "); for (let i = 0; i + 3 <= cw.length; i++) g.add(cw.slice(i, i + 3).join(" "));
+  let hit = 0, tot = 0;
+  for (const x of parts) { const w = x.split(" "); for (let i = 0; i + 3 <= w.length; i++) { tot++; if (g.has(w.slice(i, i + 3).join(" "))) hit++; } }
+  return tot ? hit / tot : 0;
+}
+/* which paragraphs of the text before the revision the instructions concern */
+function paragraphPlan(before, items) {
+  const B = textChunks(before); const affected = new Set(); let unlocated = 0;
+  for (const { item: x } of items || []) {
+    const anchors = [x.quote, x.sentence].map(str).filter((q) => q.split(/\s+/).length >= 3); let found = false;
+    for (const a of anchors) B.forEach((c, i) => { if (!isHeadChunk(c) && anchorScore(a, c) >= 0.6) { affected.add(i); found = true; } });
+    if (!found) unlocated++;
+  }
+  return { affected, skipped: !items || !items.length ? "keine Gutachterpunkte" : unlocated ? unlocated + (unlocated === 1 ? " Anweisung ohne auffindbare Textstelle" : " Anweisungen ohne auffindbare Textstelle") : "" };
+}
+const tokJac = (a, b) => { if (!a.size || !b.size) return 0; let n = 0; for (const x of a) if (b.has(x)) n++; return n / (a.size + b.size - n); };
+/* the first sentence differs only in its connecting words: same citation keys, same wording after the first few words */
+function connectionOnly(orig, next) {
+  if ([...keysInText(orig)].sort().join(",") !== [...keysInText(next)].sort().join(",")) return false;
+  const a = normForMatch(orig.replace(/\[n?@[^\]]*\]/g, " ")).split(" ").filter(Boolean), b = normForMatch(next.replace(/\[n?@[^\]]*\]/g, " ")).split(" ").filter(Boolean);
+  let k = 0; while (k < a.length && k < b.length && a[a.length - 1 - k] === b[b.length - 1 - k]) k++;
+  return k >= 3 && a.length - k <= 4 && b.length - k <= 6;
+}
+function protectParagraphs(before, after, plan) {
+  const res = { text: after, restored: [], kept: 0 };
+  if (!plan || plan.skipped) return res;
+  const B = textChunks(before), A = textChunks(after); const nb = B.length, na = A.length;
+  if (!nb || !na) return res;
+  const tb = B.map((c) => new Set(tok(c))), ta = A.map((c) => new Set(tok(c)));
+  const sim = B.map((c, i) => A.map((d, j) => {
+    if (isHeadChunk(c) !== isHeadChunk(d)) return 0;
+    if (normForMatch(c) === normForMatch(d)) return 2;
+    const x = tokJac(tb[i], ta[j]); return isHeadChunk(c) ? 0.5 + x / 2 : x >= 0.3 ? x : 0;
+  }));
+  const D = Array.from({ length: nb + 1 }, () => new Array(na + 1).fill(0));
+  for (let i = nb - 1; i >= 0; i--) for (let j = na - 1; j >= 0; j--) D[i][j] = Math.max(D[i + 1][j], D[i][j + 1], sim[i][j] ? sim[i][j] + D[i + 1][j + 1] : 0);
+  const pairA = new Array(na).fill(-1);
+  for (let i = 0, j = 0; i < nb && j < na;) { if (sim[i][j] && D[i][j] === sim[i][j] + D[i + 1][j + 1]) { pairA[j] = i; i++; j++; } else if (D[i][j] === D[i + 1][j]) i++; else j++; }
+  const allA = new Set(); ta.forEach((t) => t.forEach((x) => allA.add(x)));
+  const out = []; let prevChanged = false; let lastB = -1;
+  const note = (kind, c) => res.restored.push({ kind, start: trunc(c.replace(/\s+/g, " "), 90) });
+  const deleted = (upto) => {
+    for (let k = lastB + 1; k < upto; k++) {
+      if (plan.affected.has(k)) { prevChanged = true; continue; }
+      const cov = tb[k].size ? [...tb[k]].filter((x) => allA.has(x)).length / tb[k].size : 1;
+      if (!isHeadChunk(B[k]) && cov >= 0.8) { prevChanged = true; continue; }
+      out.push(B[k]); note("deleted", B[k]); prevChanged = false;
+    }
+  };
+  for (let j = 0; j < na; j++) {
+    const i = pairA[j];
+    if (i < 0) { out.push(A[j]); prevChanged = true; continue; }
+    deleted(i); lastB = i;
+    if (normForMatch(B[i]) === normForMatch(A[j])) { out.push(A[j]); prevChanged = false; continue; }
+    if (plan.affected.has(i)) { out.push(A[j]); prevChanged = true; continue; }
+    if (isHeadChunk(B[i])) { out.push(B[i]); note("heading", B[i]); prevChanged = false; continue; }
+    if (prevChanged) {
+      const sB = splitSentences(B[i]), sA = splitSentences(A[j]);
+      if (sA.length && sB.length && connectionOnly(sB[0], sA[0])) {
+        if (normForMatch(sA.slice(1).join(" ")) === normForMatch(sB.slice(1).join(" "))) { out.push(A[j]); res.kept++; }
+        else { out.push([sA[0], ...sB.slice(1)].join(" ")); note("rest", B[i]); res.kept++; }
+        prevChanged = false; continue;
+      }
+    }
+    out.push(B[i]); note("changed", B[i]); prevChanged = false;
+  }
+  deleted(nb);
+  if (res.restored.length) res.text = out.join("\n\n");
+  return res;
+}
+/* undo of a revision that weakened the argument, from the hint in the manuscript */
+function undoWeakened(sec) {
+  const s = S.sections[sec.id]; const w = s && s.weakened; if (!w) return;
+  const rep = w.rid && S.review ? (S.review.revisions || []).find((r) => r.id === w.rid) : null;
+  if (rep && !rep.undone) { undoRevision(rep); return; }
+  const i = (s.history || []).findIndex((v) => v.id && v.id === w.histId);
+  if (i < 0) { toast("Die Fassung vor dieser Überarbeitung liegt nicht mehr unter den Versionen.", "bad"); return; }
+  const v = s.history[i]; const cur = s.text; s.history.splice(i, 1);
+  if (cur) s.history = [{ id: uid(), at: nowISO(), text: cur, note: "zurückgenommene Überarbeitung (abgeschwächt)" }, ...s.history].slice(0, 30);
+  setSectionText(sec.id, v.text, "Überarbeitung zurückgenommen (abgeschwächt)");
+  if (S.review) { S.review.claimsStale = true; saveReviewSoon(); }
+  logEvent("Abgeschwächte Überarbeitung zurückgenommen: " + sec.heading); render();
+}
 function revisionChecks(sec, before, after, budget, allowedKeys) {
   const kb = keysInText(before); const ka = keysInText(after);
   const other = ((S.project && S.project.outline) || []).filter((x) => x.id !== sec.id).map((x) => (S.sections[x.id] && S.sections[x.id].text) || "").join("\n\n");
@@ -2646,6 +2779,10 @@ function promptWrite(p, sec, ctxExtra) {
     "WORD BUDGET (binding): about " + target + " words and never more than " + limit + " words. Meet the budget by selecting what the argument needs. Do not compress into telegraphic style and do not pad a section whose content is complete.",
   ].filter(Boolean).join("\n\n");
 }
+/* v2.6 (part 3): the force of the argument is kept during a revision */
+const STRENGTH_RULES = "PRESERVE THE ARGUMENT: Keep the argumentative force of the section. Fix the specific problem by precise scoping (population, setting, design, magnitude), not by general hedging. Add at most one qualifying phrase per claim, and none to claims the instructions do not concern. Do not add limitations, caveats or 'further research is needed' unless an instruction requires them. Keep the thesis sentence and the topic sentences unless an instruction targets them. To make room, cut repetitions and announcements only, never arguments.";
+/* v2.6 (part 3.5): cuts that make room after a revision */
+const REVISION_CONDENSE_RULE = "AFTER A REVISION: Cut only repetitions, announcements and filler words. Do not shorten arguments, findings, qualifications or the detail of single studies, and keep the thesis sentence and the topic sentences.";
 function promptRevise(p, sec, text, instructions, sources, o = {}) {
   const w = words(text); const budget = o.budget || Math.max(w, secLimit(sec)); const aim = Math.max(30, Math.round(budget * 0.96));
   return [ctxBlock(p), genreBlock(p), styleBlock(), clarityBlock(), antiGeneric(sec), EPISTEMIC_RULES, citationRules(sec), argumentBlock(p, sec), glossaryBlock(p), p.dataBasisLimitation ? "" : DATA_BASIS_RULE,
@@ -2655,8 +2792,9 @@ function promptRevise(p, sec, text, instructions, sources, o = {}) {
     "REVISION INSTRUCTIONS:\n" + instructions,
     "TASK: Revise the section according to the instructions and return the complete revised section text only, without commentary.",
     "SCOPE (strict): Change only the passages that the instructions concern. Return every other paragraph verbatim, character by character, including its citation keys. Keep the order of the paragraphs and the sub-headings unless an instruction requires a change. Keep every scientific statement, number and qualification that the instructions do not question. Add no claim that the instructions do not require; every new empirical claim needs a key from SOURCES. Do not restate an argument that the section or the manuscript already contains. The language rules above apply to the sentences you write or change; do not rewrite untouched sentences for style.",
+    STRENGTH_RULES,
     "COHERENCE: After the changes the section still reads as one line of argument. Adjust the first words of a following paragraph only where a change breaks the connection.",
-    "WORD BUDGET (binding): The current text has " + w + " words. The revised text has at most " + budget + " words (aim for about " + aim + ")." + (budget <= w ? " The revision must not make the section longer." : "") + " If an instruction requires new content, make room first by condensing passages of this section that carry little information (repetitions, announcements, restated findings, filler, doubled hedges). Never make room by deleting an argument, a finding, a qualification or a citation that the section still needs.",
+    "WORD BUDGET (binding): The current text has " + w + " words. The revised text has at most " + budget + " words (aim for about " + aim + ")." + (budget <= w ? " The revision must not make the section longer." : "") + " If an instruction requires new content, make room first by cutting repetitions, announcements and filler words in this section." + (o.protect ? " Paragraphs that no instruction concerns are restored verbatim after the revision, so make room within the paragraphs you change." : "") + " Never make room by deleting an argument, a finding, a qualification or a citation that the section still needs.",
     "If a required addition cannot be made within the budget without losing necessary content, make the smallest sound version of the change and add, as the very last line, [[BUDGET-HINWEIS: one German sentence that names the addition that could not be made in full and estimates how many more words it needs]]. Add this line only in that case.",
   ].filter(Boolean).join("\n\n");
 }
@@ -2683,8 +2821,9 @@ function promptVerifyRevision(p, sec, before, after, items, budget) {
     "- new_redundancy: statements that the text after makes twice, or newly added sentences that restate what the section already said.",
     "- language_problems: newly introduced convoluted sentences, chains of nominalisations, stock phrases or breaks in the connection between paragraphs. Quote the beginning of the affected sentence.",
     "- citation_problems: citation keys attached to a different statement than before, new claims without a key, or keys that disappeared from a statement that is still made.",
+    "- weakened: claims, thesis sentences or topic sentences whose force or specificity the revision reduced although no reviewer point required it. Quote the beginning of each.",
     "Write all notes in German. Empty arrays where nothing is wrong.",
-    'Reply with only JSON: {"points": [{"n": number, "status": "resolved"|"partial"|"unresolved", "note_de": string (max 30 words)}], "content_lost": [string], "new_redundancy": [string], "language_problems": [string], "citation_problems": [string], "summary_de": string (max 50 words)}',
+    'Reply with only JSON: {"points": [{"n": number, "status": "resolved"|"partial"|"unresolved", "note_de": string (max 30 words)}], "content_lost": [string], "new_redundancy": [string], "language_problems": [string], "citation_problems": [string], "weakened": [string], "summary_de": string (max 50 words)}',
   ].join("\n\n");
 }
 function promptStyleProfile(texts, stats) {
@@ -3433,7 +3572,7 @@ function logEvent(text) {
 }
 function setSectionText(sid, text, note, flags, byAI) {
   const s = S.sections[sid] || { history: [] };
-  s.text = text; s.updatedAt = nowISO(); s.note = note || ""; s.flags = (flags || []).filter(Boolean);
+  s.text = text; s.updatedAt = nowISO(); s.note = note || ""; s.flags = (flags || []).filter(Boolean); delete s.weakened;
   if (byAI) s.promptVersion = PROMPT_VERSION;
   S.sections[sid] = s; saveSectionSoon(sid, 50);
 }
@@ -4487,7 +4626,7 @@ function sectionCard(sec, ctx, locked) {
   const limit = secLimit(sec); const over = w > limit;
   let instr = "";
   const body = streaming ? h("div", { class: "ms stream", id: "ms-" + sec.id }, AIN() + " schreibt …")
-    : edit ? h("textarea", { class: "mstext", id: "ta-" + sec.id, rows: Math.min(40, Math.max(12, Math.round((s.text || "").length / 90))), value: s.text || "", oninput: (e) => { const ss = S.sections[sec.id] || (S.sections[sec.id] = { history: [] }); ss.text = e.target.value; ss.updatedAt = nowISO(); ss.flags = []; saveSectionSoon(sec.id); const wc = $("#wc-" + sec.id); if (wc) wc.textContent = words(e.target.value) + " / " + sec.target_words + " Wörter"; } })
+    : edit ? h("textarea", { class: "mstext", id: "ta-" + sec.id, rows: Math.min(40, Math.max(12, Math.round((s.text || "").length / 90))), value: s.text || "", oninput: (e) => { const ss = S.sections[sec.id] || (S.sections[sec.id] = { history: [] }); ss.text = e.target.value; ss.updatedAt = nowISO(); ss.flags = []; delete ss.weakened; saveSectionSoon(sec.id); const wc = $("#wc-" + sec.id); if (wc) wc.textContent = words(e.target.value) + " / " + sec.target_words + " Wörter"; } })
     : has ? h("div", { class: "ms", id: "ms-" + sec.id }, richText(s.text, ctx, p.lang)) : h("div", { id: "ms-" + sec.id }, empty(sec.purpose_de || "Noch leer."));
   return h("div", { class: "sec" },
     h("div", { class: "sec-h" },
@@ -4501,6 +4640,9 @@ function sectionCard(sec, ctx, locked) {
         (s.history || []).length ? btn("Versionen (" + s.history.length + ")", () => showVersions(sec), { size: "sm", kind: "ghost", icon: "undo" }) : null)),
     S.reviseOpen === sec.id ? h("div", { class: "row", style: "margin-bottom:10px;align-items:flex-end" }, h("div", { style: "flex:1;min-width:240px" }, field("Was soll sich ändern?", inp("", (v) => { instr = v; }, { id: "rv-" + sec.id, placeholder: "z. B. Zweiten Absatz straffen, Widerspruch zwischen R4 und R9 stärker herausarbeiten", onenter: (v) => { if (v.trim()) doRevise(sec, v); } }))), btn("Anwenden", () => { if (instr.trim()) doRevise(sec, instr); }, { kind: "primary", size: "sm", run: true })) : null,
     (s.flags || []).length && !streaming ? h("div", { class: "note warn small", style: "margin-bottom:10px" }, h("b", null, "Hinweise zur letzten KI-Fassung. "), s.flags.length === 1 ? s.flags[0] : h("ul", { style: "margin:4px 0 0;padding-left:18px" }, s.flags.map((f) => h("li", null, f)))) : null,
+    s.weakened && has && !streaming ? h("div", { class: "note warn small", id: "wk-" + sec.id, style: "margin-bottom:10px" }, h("b", null, "Abgeschwächt. "), "Die letzte Überarbeitung hat " + s.weakened.n + (s.weakened.n === 1 ? " Satz" : " Sätze") + " abgeschwächt, ohne dass eine Anweisung das verlangte. Prüfe sie und nimm die Überarbeitung zurück, wenn das Argument gelitten hat.",
+      (s.weakened.sentences || []).length ? h("ul", { style: "margin:4px 0 0;padding-left:18px" }, s.weakened.sentences.map((x) => h("li", null, "„" + trunc(x, 160) + "“"))) : null,
+      h("div", { class: "btn-row", style: "margin-top:6px" }, btn("Rücknehmen", () => undoWeakened(sec), { size: "xs", kind: "primary", icon: "undo", id: "wku-" + sec.id, disabled: locked }), btn("Behalten", () => { delete s.weakened; saveSectionSoon(sec.id, 50); render(); }, { size: "xs", kind: "ghost", id: "wkk-" + sec.id }))) : null,
     s.transition && has && !streaming ? h("div", { class: "note small", id: "trn-" + sec.id, style: "margin-bottom:10px" }, "„" + s.transition.heading + "“ wurde überarbeitet; " + (s.transition.side === "end" ? "sein Anfang hat sich geändert, der letzte Absatz dieses Abschnitts führt vielleicht nicht mehr dorthin. " : "sein Ende hat sich geändert, der erste Absatz dieses Abschnitts schließt vielleicht nicht mehr daran an. "),
       btn("Übergang prüfen", () => doTransition(sec), { size: "xs", kind: "primary", run: true, id: "tr-" + sec.id, disabled: locked }), " ", btn("Ausblenden", () => { delete s.transition; saveSectionSoon(sec.id, 50); render(); }, { size: "xs", kind: "ghost", id: "trx-" + sec.id })) : null,
     body);
@@ -4550,11 +4692,11 @@ function cleanGenerated(text, heading) {
   return t.replace(/\s*\u2014\s*/g, ", ").replace(/\s+\u2013\s+/g, ", ");
 }
 /* Condenses a section until it fits its word budget. A pass that loses a citation key is discarded and repeated once with a reminder. */
-async function condenseToBudget(sec, text, budget, { signal, onText, tries = 2 } = {}) {
+async function condenseToBudget(sec, text, budget, { signal, onText, tries = 2, rule = "" } = {}) {
   let cur = text; let passes = 0; let hint = "";
   while (words(cur) > budget && passes < tries) {
     passes++;
-    const res = await ai(promptCondense(S.project, sec, cur, budget, hint), { task: "condense", words: budget, signal, onText });
+    const res = await ai(promptCondense(S.project, sec, cur, budget, [rule, hint].filter(Boolean).join("\n\n")), { task: "condense", words: budget, signal, onText });
     const out = splitBudgetNote(cleanGenerated(res.text, sec.heading)).text;
     if (res.truncated || !out) break;
     const kept = keysInText(out); const lost = [...keysInText(cur)].filter((k) => !kept.has(k));
@@ -4645,22 +4787,28 @@ async function reviseCore(sec, instruction, signal, update, note, opts = {}) {
   const p = S.project; const s = S.sections[sec.id];
   if (!s || !s.text) throw new Error("Der Abschnitt „" + sec.heading + "“ ist noch leer.");
   const items = opts.items || null; const mode = items ? "review" : "manual";
-  const before = s.text; const wBefore = words(before); const budget = revisionBudget(sec, wBefore, mode);
+  const st0 = msWordStats(); const before = s.text; const wBefore = words(before); const budget = revisionBudget(sec, wBefore, mode, st0.target - st0.total);
+  const lang = p.lang === "de" ? "de" : "en"; const asked = asksQualification(items, instruction); const plan = items ? paragraphPlan(before, items) : null;
   const srcKeys = new Set([...keysInText(before), ...(sec.keys || []), ...(opts.extraKeys || [])]);
   const srcRecs = [...srcKeys].map(recByKey).filter(Boolean); const suppRecs = srcRecs.filter((r) => !isCore(r));
   const srcs = [sourcesBlock(srcRecs.filter(isCore), { abstractChars: 1400 }), suppRecs.length ? "SUPPLEMENTARY SOURCES (cite only for what the one-line summary supports):\n" + suppRecs.map(compactRecordLine).join("\n") : ""].filter(Boolean).join("\n\n");
   const nb = neighbourContext(sec);
   S.editMode.delete(sec.id); S.streaming = sec.id; render();
-  const rep = { id: "rv_" + uid(), at: nowISO(), sid: sec.id, heading: sec.heading, mode, wordsBefore: wBefore, budget, passes: [], repaired: false, itemIds: (items || []).map((x) => x.item.id), status: "committed" };
+  const rep = { id: "rv_" + uid(), at: nowISO(), sid: sec.id, heading: sec.heading, mode, wordsBefore: wBefore, budget, passes: [], repaired: false, itemIds: (items || []).map((x) => x.item.id), status: "committed",
+    protect: plan ? { skipped: plan.skipped, restored: [], kept: 0 } : null };
   const gen = async (text, instr, label) => {
-    const res = await ai(promptRevise(p, sec, text, instr, srcs, { budget, neighbours: nb }), { task: "revise", words: budget, signal, onText: streamTo(sec, update, label, budget) });
-    const sp = splitBudgetNote(cleanGenerated(res.text, sec.heading));
-    return { text: sp.text, note: sp.note, truncated: res.truncated };
+    const res = await ai(promptRevise(p, sec, text, instr, srcs, { budget, neighbours: nb, protect: !!(plan && !plan.skipped) }), { task: "revise", words: budget, signal, onText: streamTo(sec, update, label, budget) });
+    const sp = splitBudgetNote(cleanGenerated(res.text, sec.heading)); let out = sp.text;
+    if (plan && !plan.skipped && !res.truncated && out) {
+      const pr = protectParagraphs(before, out, plan); out = pr.text; rep.protect.kept = Math.max(rep.protect.kept, pr.kept);
+      for (const r of pr.restored) if (!rep.protect.restored.some((y) => y.start === r.start)) rep.protect.restored.push(r);
+    }
+    return { text: out, note: sp.note, truncated: res.truncated };
   };
   const fit = async (text, tries) => {
     if (words(text) <= budget) return text;
-    update("„" + sec.heading + "“ · " + words(text) + " Wörter, Budget " + budget + ". Redundante Passagen werden verdichtet …");
-    const c = await condenseToBudget(sec, text, budget, { signal, onText: streamTo(sec, update, "Verdichtung", budget), tries });
+    update("„" + sec.heading + "“ · " + words(text) + " Wörter, Budget " + budget + ". Wiederholungen, Ankündigungen und Füllwörter werden gestrichen …");
+    const c = await condenseToBudget(sec, text, budget, { signal, onText: streamTo(sec, update, "Verdichtung", budget), tries, rule: REVISION_CONDENSE_RULE });
     rep.passes.push("Verdichtung (" + c.passes + "×)");
     return c.text;
   };
@@ -4680,7 +4828,10 @@ async function reviseCore(sec, instruction, signal, update, note, opts = {}) {
       verify.citationProblems.forEach((x) => out.push("Citation problem: " + x));
       verify.redundancy.forEach((x) => out.push("Remove this new repetition: " + x));
       verify.language.forEach((x) => out.push("Language problem introduced by the revision; rewrite the sentence plainly: " + x));
+      verify.weakened.forEach((x) => out.push("The revision weakened this statement although no reviewer point required it; restore its original force and specificity and keep the required changes: " + x));
     }
+    const hc = hedgeCheck(before, text, lang, asked);
+    if (hc.flag) out.push("The revision added general hedging that no instruction required (" + hc.hitsBefore + " hedges before, " + hc.hitsAfter + " after). Remove the added hedges and state these sentences with their original force: " + hc.sentences.slice(0, 4).map((x) => "\"" + trunc(x, 140) + "\"").join(" "));
     checks.newRedundancy.filter((r) => r.scope === "section").forEach((r) => out.push("Two sentences of the section now say nearly the same; keep one: \"" + trunc(r.a, 160) + "\" / \"" + trunc(r.b, 160) + "\""));
     if (checks.foreignKeys.length) out.push("These citation keys were added although their sources were not provided; remove them or use a key from SOURCES: " + checks.foreignKeys.join(", "));
     if (cites) cites.filter(citeFails).forEach((c) => out.push("This new or changed sentence is not supported by the cited source [" + c.key + "]" + (c.comment_de ? " (" + c.comment_de + ")" : "") + ". Reword it so that the source covers it, or mark it with [Beleg fehlt]: \"" + c.sentence + "\""));
@@ -4702,15 +4853,27 @@ async function reviseCore(sec, instruction, signal, update, note, opts = {}) {
     }
   }
   S.streaming = null;
-  Object.assign(rep, { wordsAfter: words(text), budgetNote, checks: Object.assign({}, checks, { changedSentences: checks.changedSentences.length }), verify, cites: cites ? cites.map((c) => ({ sentence: c.sentence, verdict: c.verdict, key: c.key, comment_de: c.comment_de })) : null });
+  /* v2.6 (part 3): weakened statements, from the verification and from the hedge counter */
+  const hedge = hedgeCheck(before, text, lang, asked);
+  const weakened = [...((verify && verify.weakened) || [])];
+  for (const x of hedge.sentences) if (!weakened.some((y) => quotesOverlap(y, x))) weakened.push(trunc(x, 200));
+  Object.assign(rep, { wordsAfter: words(text), budgetNote, checks: Object.assign({}, checks, { changedSentences: checks.changedSentences.length }), verify, cites: cites ? cites.map((c) => ({ sentence: c.sentence, verdict: c.verdict, key: c.key, comment_de: c.comment_de })) : null,
+    hedge: { before: hedge.before, after: hedge.after, hitsBefore: hedge.hitsBefore, hitsAfter: hedge.hitsAfter, rise: hedge.rise, asked: hedge.asked, flag: hedge.flag }, weakened });
+  const nW = weakened.length;
   if (truncated || !text.trim()) {
     rep.status = "rejected"; rep.reason = "Die Antwort des Modells war unvollständig. Der Abschnitt bleibt unverändert.";
   } else if (items && !checks.withinBudget) {
     rep.status = "rejected"; rep.reason = "Die Überarbeitung hätte " + words(text) + " Wörter gebraucht, das Budget beträgt " + budget + ". Der Abschnitt bleibt unverändert; der verworfene Entwurf liegt unter „Versionen“.";
     s.history = [{ id: uid(), at: nowISO(), text, note: "verworfene Revision · über dem Wortbudget (" + words(text) + " statt " + budget + " Wörter)" }, ...(s.history || [])].slice(0, 30);
     saveSectionSoon(sec.id, 50);
+  } else if (nW && opts.auto) {
+    /* v2.6 (3.4): in the autopilot a weakening revision is not adopted; the section keeps its text and the points stay open */
+    rep.status = "weakened"; rep.applied = false; rep.clean = false;
+    s.history = [{ id: uid(), at: nowISO(), text, note: "verworfene Revision · abgeschwächt (" + nW + (nW === 1 ? " Satz)" : " Sätze)") }, ...(s.history || [])].slice(0, 30);
+    saveSectionSoon(sec.id, 50);
   } else {
     const flags = [];
+    if (nW) flags.push("Abgeschwächt: " + nW + (nW === 1 ? " Satz hat" : " Sätze haben") + " an Aussagekraft verloren, ohne dass eine Anweisung das verlangte. Prüfe sie und nimm die Überarbeitung bei Bedarf zurück.");
     if (budgetNote) flags.push("Wortbudget: " + budgetNote);
     if (!checks.withinBudget) flags.push("Über dem Wortbudget von " + budget + " Wörtern (" + checks.words + ").");
     if (checks.lostKeys.length) flags.push("Entfallene Zitationen: " + checks.lostKeys.join(", "));
@@ -4722,13 +4885,16 @@ async function reviseCore(sec, instruction, signal, update, note, opts = {}) {
     rep.histId = pushHistory(sec.id, mode === "review" ? "vor Revision nach Prüfung" : "vor Überarbeitung");
     rep.changes = (checks.changedSentences || []).slice(0, 3);
     setSectionText(sec.id, text, note + " · " + wBefore + " → " + checks.words + " Wörter · " + checks.parasUnchanged + " von " + checks.paras + " Absätzen unverändert", flags, true);
+    if (nW) S.sections[sec.id].weakened = { at: rep.at, rid: items ? rep.id : null, histId: rep.histId, n: nW, sentences: weakened.slice(0, 6) };
     markTransitions(sec, before, text);
-    const clean = !budgetNote && checks.withinBudget && !checks.lostKeys.length && !checks.unknownKeys.length && !checks.foreignKeys.length && !(verify && (verify.contentLost.length || verify.citationProblems.length || verify.redundancy.length || verify.language.length)) && !(cites && cites.some(citeFails));
-    rep.status = !items ? "committed" : (clean && verify && verify.points.every((x) => x.status === "resolved" || x.status === "partial")) ? "verified" : "flagged";
+    const clean = !nW && !budgetNote && checks.withinBudget && !checks.lostKeys.length && !checks.unknownKeys.length && !checks.foreignKeys.length && !(verify && (verify.contentLost.length || verify.citationProblems.length || verify.redundancy.length || verify.language.length)) && !(cites && cites.some(citeFails));
+    rep.status = nW ? "weakened" : !items ? "committed" : (clean && verify && verify.points.every((x) => x.status === "resolved" || x.status === "partial")) ? "verified" : "flagged";
     rep.clean = clean;
     if (S.review) S.review.claimsStale = true;
   }
-  logEvent((mode === "review" ? "Revision" : "Abschnitt überarbeitet") + ": " + sec.heading + " · " + ({ verified: "geprüft und bestanden", flagged: "übernommen mit Prüfbefund", rejected: "verworfen", committed: "übernommen" })[rep.status] + " (" + wBefore + " → " + (rep.status === "rejected" ? wBefore : rep.wordsAfter) + " Wörter, Budget " + budget + ")");
+  const restoredN = rep.protect ? rep.protect.restored.length : 0;
+  logEvent((mode === "review" ? "Revision" : "Abschnitt überarbeitet") + ": " + sec.heading + " · " + ({ verified: "geprüft und bestanden", flagged: "übernommen mit Prüfbefund", rejected: "verworfen", committed: "übernommen", weakened: rep.applied === false ? "abgeschwächt, nicht übernommen" : "übernommen, abgeschwächt" })[rep.status] + " (" + wBefore + " → " + (rep.status === "rejected" || rep.applied === false ? wBefore : rep.wordsAfter) + " Wörter, Budget " + budget + ")"
+    + (restoredN ? " · Absatzschutz: " + restoredN + (restoredN === 1 ? " Absatz" : " Absätze") + " wörtlich wiederhergestellt" : "") + (nW ? " · " + nW + (nW === 1 ? " Satz" : " Sätze") + " abgeschwächt" : ""));
   return rep;
 }
 async function verifyRevision(sec, before, after, items, budget, signal) {
@@ -4736,7 +4902,7 @@ async function verifyRevision(sec, before, after, items, budget, signal) {
   const pts = arr(r.points);
   return {
     points: items.map((x, i) => { const y = pts.find((q) => Number(q.n) === i + 1) || {}; return { n: i + 1, status: ["resolved", "partial", "unresolved"].includes(y.status) ? y.status : "unresolved", note: str(y.note_de) }; }),
-    contentLost: arr(r.content_lost).map(str).filter(Boolean), redundancy: arr(r.new_redundancy).map(str).filter(Boolean), language: arr(r.language_problems).map(str).filter(Boolean), citationProblems: arr(r.citation_problems).map(str).filter(Boolean), summary: str(r.summary_de),
+    contentLost: arr(r.content_lost).map(str).filter(Boolean), redundancy: arr(r.new_redundancy).map(str).filter(Boolean), language: arr(r.language_problems).map(str).filter(Boolean), citationProblems: arr(r.citation_problems).map(str).filter(Boolean), weakened: arr(r.weakened).map(str).filter(Boolean), summary: str(r.summary_de),
   };
 }
 /* Source check for the cited sentences a revision wrote or changed; reuses the claim check of the review stage. */
@@ -4932,7 +5098,7 @@ function stagePruefung() {
   const reportP = reportingChecklistFor(p) ? reportingPanel(locked) : null;
   const nSel = pendingRevisionItems(false).length;
   const ws = msWordStats(); const reps = rv.revisions || []; const st = S.settings;
-  const budgetText = { nogrowth: "Kein Abschnitt wird durch die Revision länger. Ergänzungen gleicht " + AIN() + " durch das Verdichten redundanter Passagen aus.", target: "Abschnitte unter ihrem Wortziel dürfen bis zum Wortziel wachsen, alle anderen werden nicht länger.", limit: "Abschnitte dürfen bis zu ihrer Obergrenze (Wortziel plus " + Math.round(wordTol() * 100) + " %) wachsen." }[st.revBudget || "nogrowth"];
+  const budgetText = { nogrowth: "Ein Abschnitt wird durch die Revision nicht länger, außer bis 5 % über sein Wortziel, solange das Manuskript insgesamt im Ziel bleibt. Platz schafft " + AIN() + " nur durch das Streichen von Wiederholungen, Ankündigungen und Füllwörtern.", target: "Abschnitte unter ihrem Wortziel dürfen bis zum Wortziel wachsen, bei Platz im Manuskript bis 5 % darüber; alle anderen werden nicht länger.", limit: "Abschnitte dürfen bis zu ihrer Obergrenze (Wortziel plus " + Math.round(wordTol() * 100) + " %) wachsen." }[st.revBudget || "nogrowth"];
   const rev = panel("Revision", btn("Ausgewählte Punkte einarbeiten (" + nSel + ")", doApplyRevisions, { kind: "primary", icon: "spark", run: true, disabled: locked || !nSel }),
     h("div", { class: "stack" },
       h("p", { class: "small muted", style: "max-width:76ch" }, AIN() + " überarbeitet nur die betroffenen Textstellen und gibt alle übrigen Absätze unverändert zurück. " + budgetText + " Nach jeder Überarbeitung prüft die App, ob die Kritik behoben ist, ob Inhalt und Aussagen erhalten sind, ob die Wortzahl stimmt, ob neue Redundanzen oder Sprachprobleme entstanden sind und ob die Zitationen weiter zur Quelle passen. Erst danach gilt ein Punkt als eingearbeitet."),
@@ -5321,17 +5487,21 @@ async function applyRevisionsCore({ signal, update }, { auto } = {}) {
     push(c.sid, c, "Evidenzregister " + c.id + ": " + claimInstruction(c));
   }
 
-  const entries = [...groups.entries()]; let i = 0; const tally = { verified: 0, flagged: 0, rejected: 0 };
+  const entries = [...groups.entries()]; let i = 0; const tally = { verified: 0, flagged: 0, rejected: 0, weakened: 0 };
   for (const [sid, items] of entries) {
     const sec = S.project.outline.find((s) => s.id === sid); i++;
     if (!sec || !(S.sections[sid] && S.sections[sid].text)) { items.forEach((x) => { x.item.rev = { status: "unmatched", at, note: "Der Abschnitt existiert nicht mehr oder ist leer." }; }); continue; }
     update("Abschnitt " + i + " von " + entries.length + ": „" + sec.heading + "“", (i - 0.5) / entries.length);
     const extraKeys = items.flatMap((x) => x.item.keys || []);
-    const rep = await reviseCore(sec, items.map((x, n) => (n + 1) + ". " + x.txt).join("\n"), signal, (d) => update("Abschnitt " + i + " von " + entries.length + " · " + d, (i - 0.5) / entries.length), "Revision nach Prüfung (" + items.length + " Punkte)", { items, extraKeys });
+    const rep = await reviseCore(sec, items.map((x, n) => (n + 1) + ". " + x.txt).join("\n"), signal, (d) => update("Abschnitt " + i + " von " + entries.length + " · " + d, (i - 0.5) / entries.length), "Revision nach Prüfung (" + items.length + " Punkte)", { items, extraKeys, auto: !!auto });
     items.forEach((x, n) => {
       const it = x.item; const v = rep.verify && rep.verify.points[n]; const attempts = ((it.rev && it.rev.attempts) || 0) + 1; const base = { at: rep.at, rid: rep.id, attempts };
       const okPartial = v && v.status === "partial" && partialAccepted(rep);
       if (rep.status === "rejected") { it.done = false; it.rev = Object.assign(base, { status: "rejected", note: rep.reason }); }
+      else if (rep.status === "weakened") {
+        it.done = false; if (rep.applied !== false) it.selected = false;
+        it.rev = Object.assign(base, { status: "weakened", point: v ? v.status : "", note: rep.applied === false ? "Abgeschwächt: Im Autopilot nicht übernommen. Der Abschnitt behält den Text vor der Revision, der Punkt bleibt offen." : "Abgeschwächt: Die Überarbeitung hat die Aussagekraft verringert. Prüfe sie im Revisionsprotokoll; nimm sie zurück oder übernimm sie." });
+      }
       else if (v && (v.status === "resolved" || okPartial) && rep.clean) { it.done = true; it.rev = Object.assign(base, { status: "verified", partial: !!okPartial, note: okPartial ? "Teilweise behoben und angenommen (kein Inhaltsverlust). " + v.note : v.note }); }
       else if (v && (v.status === "resolved" || okPartial)) { it.done = false; it.selected = false; it.rev = Object.assign(base, { status: "check", note: rep.budgetNote ? "Die Ergänzung passte nicht vollständig in das Wortbudget: " + rep.budgetNote : "Der Punkt ist behoben; die Prüfung des Abschnitts ergab aber Befunde. Sieh dir das Revisionsprotokoll an." }); }
       else { it.done = false; it.rev = Object.assign(base, { status: v ? v.status : "unresolved", note: v ? v.note : "Die Prüfung konnte nicht abgeschlossen werden." }); }
@@ -5342,8 +5512,8 @@ async function applyRevisionsCore({ signal, update }, { auto } = {}) {
   }
   if (unmatched.length) await Store.save(P.part(S.project.id, "review"), rv);
   const st = msWordStats();
-  toast("Revision: " + tally.verified + " Abschnitte geprüft und bestanden" + (tally.flagged ? ", " + tally.flagged + " mit Prüfbefund" : "") + (tally.rejected ? ", " + tally.rejected + " verworfen" : "") + ". Manuskript " + st.total + " Wörter (Vorgabe " + st.target + ")." + (unmatched.length ? " " + unmatched.length + " Punkte ließen sich keinem Abschnitt zuordnen." : ""), tally.rejected ? "bad" : "");
-  logEvent("Revision" + (auto ? " (Autopilot)" : "") + ": " + entries.length + " Abschnitte, davon " + tally.verified + " geprüft und bestanden, " + tally.flagged + " mit Prüfbefund, " + tally.rejected + " verworfen; Manuskript " + st.total + " Wörter");
+  toast("Revision: " + tally.verified + " Abschnitte geprüft und bestanden" + (tally.flagged ? ", " + tally.flagged + " mit Prüfbefund" : "") + (tally.weakened ? ", " + tally.weakened + " abgeschwächt" + (auto ? " und nicht übernommen" : "") : "") + (tally.rejected ? ", " + tally.rejected + " verworfen" : "") + ". Manuskript " + st.total + " Wörter (Vorgabe " + st.target + ")." + (unmatched.length ? " " + unmatched.length + " Punkte ließen sich keinem Abschnitt zuordnen." : ""), tally.rejected ? "bad" : "");
+  logEvent("Revision" + (auto ? " (Autopilot)" : "") + ": " + entries.length + " Abschnitte, davon " + tally.verified + " geprüft und bestanden, " + tally.flagged + " mit Prüfbefund, " + tally.weakened + " abgeschwächt, " + tally.rejected + " verworfen; Manuskript " + st.total + " Wörter");
 }
 /* v2.6: "partial" counts as accepted unless the revision lost content (or weakened the argument, see part 3) */
 const partialAccepted = (rep) => !!rep && !!rep.verify && !rep.verify.contentLost.length && !(rep.weakened && rep.weakened.length);
@@ -5360,17 +5530,25 @@ function undoRevision(rep) {
 }
 function acceptRevision(rep) {
   revItems(rep).filter((x) => x.rev.status === "check").forEach((x) => { x.done = true; x.rev.status = "accepted"; x.rev.note = "Von dir nach eigener Prüfung übernommen."; });
+  revItems(rep).filter((x) => x.rev.status === "weakened").forEach((x) => {
+    if (x.rev.point === "resolved" || x.rev.point === "partial") { x.done = true; x.rev.status = "accepted"; x.rev.note = "Von dir trotz Abschwächung übernommen."; }
+    else { x.rev.status = x.rev.point || "unresolved"; x.rev.note = "Übernommen, der Punkt ist aber nicht behoben."; }
+  });
+  const ss = S.sections[rep.sid]; if (ss && ss.weakened) { delete ss.weakened; saveSectionSoon(rep.sid, 50); }
   rep.accepted = true; saveReviewSoon(); logEvent("Revision trotz Prüfbefund übernommen: " + rep.heading); render();
 }
 function revChip(x) {
   if (x.done) return chip(x.rev && x.rev.status === "accepted" ? "von dir übernommen" : x.rev ? "eingearbeitet und geprüft" : "eingearbeitet", "ok", { title: (x.rev && x.rev.note) || null });
   if (!x.rev) return null;
-  const m = { partial: ["teilweise behoben", "warn"], unresolved: ["nicht behoben", "bad"], check: ["behoben, Prüfbefund offen", "warn"], rejected: ["verworfen, Wortbudget", "bad"], unmatched: ["kein Abschnitt zugeordnet", "warn"] }[x.rev.status];
+  const m = { partial: ["teilweise behoben", "warn"], unresolved: ["nicht behoben", "bad"], check: ["behoben, Prüfbefund offen", "warn"], rejected: ["verworfen, Wortbudget", "bad"], unmatched: ["kein Abschnitt zugeordnet", "warn"], weakened: ["abgeschwächt", "warn"] }[x.rev.status];
   return m ? chip(m[0], m[1], { title: x.rev.note || null }) : null;
 }
 function revisionCard(rep) {
   const c = rep.checks || {}; const v = rep.verify; const cites = rep.cites || [];
-  const stat = rep.undone ? ["zurückgenommen", ""] : ({ verified: ["geprüft und bestanden", "ok"], flagged: [rep.accepted ? "von dir übernommen" : "übernommen mit Prüfbefund", rep.accepted ? "ok" : "warn"], rejected: ["verworfen", "bad"], committed: ["übernommen", "acc"] })[rep.status] || ["", ""];
+  const stat = rep.undone ? ["zurückgenommen", ""] : ({ verified: ["geprüft und bestanden", "ok"], flagged: [rep.accepted ? "von dir übernommen" : "übernommen mit Prüfbefund", rep.accepted ? "ok" : "warn"], rejected: ["verworfen", "bad"], committed: ["übernommen", "acc"], weakened: [rep.accepted ? "von dir übernommen" : rep.applied === false ? "abgeschwächt, nicht übernommen" : "abgeschwächt", rep.accepted ? "ok" : "warn"] })[rep.status] || ["", ""];
+  /* v2.6 (3.6): force of the argument; revisions before 2.6 carry no such check */
+  const weak = rep.weakened || []; const hd = rep.hedge || null; const pr = rep.protect || null;
+  const strength = hd ? chip(weak.length ? "abgeschwächt (" + weak.length + (weak.length === 1 ? " Satz)" : " Sätze)") : "Aussagekraft erhalten", weak.length ? "warn" : "ok", { title: "Abschwächungen je 100 Wörter: " + fmt1(hd.before) + " vorher, " + fmt1(hd.after) + " nachher" + (hd.asked ? "; eine Anweisung verlangte Einschränkungen" : "") }) : null;
   const line = (ok, label, detail) => h("div", { class: "row small", style: "flex-wrap:nowrap;align-items:flex-start" }, chip(ok == null ? "nicht geprüft" : ok ? "ok" : "prüfen", ok == null ? "" : ok ? "ok" : "warn", { dot: true }), h("div", { style: "min-width:0" }, h("b", null, label), detail ? h("span", { class: "muted" }, " · " + detail) : null));
   const res = v ? v.points.filter((x) => x.status === "resolved").length : 0;
   const unsup = cites.filter(citeFails).length;
@@ -5380,22 +5558,27 @@ function revisionCard(rep) {
     ...(v ? v.contentLost.map((x) => "Möglicher Inhaltsverlust: " + x) : []), ...(v ? v.redundancy.map((x) => "Redundanz: " + x) : []), ...(v ? v.language.map((x) => "Sprache: " + x) : []), ...(v ? v.citationProblems.map((x) => "Zitation: " + x) : []),
     ...(c.newRedundancy || []).map((x) => "Nahezu gleiche Sätze" + (x.scope === "manuscript" ? " (anderer Abschnitt)" : "") + ": „" + trunc(x.a, 110) + "“ und „" + trunc(x.b, 110) + "“"),
     ...(c.generic || []).map((x) => "Formelhafte Wendung: „" + x + "“"),
+    ...(pr ? pr.restored.map((x) => "Absatzschutz: " + ({ heading: "Zwischenüberschrift", deleted: "gestrichener Absatz", rest: "Absatz (bis auf den Anschlusssatz)" }[x.kind] || "Absatz") + " wörtlich wiederhergestellt: „" + x.start + "“") : []),
     ...cites.filter((x) => x.verdict === "unsupported" || x.verdict === "overstated" || x.verdict === "partial").map((x) => "Quelle " + x.key + ": Aussage " + (VERDICTS[x.verdict] || [x.verdict])[0] + ": „" + trunc(x.sentence, 140) + "“" + (x.comment_de ? " (" + x.comment_de + ")" : "")),
   ];
   return h("div", { class: "rec" + (rep.undone ? " exc" : "") },
     h("div", { class: "between", style: "align-items:flex-start" },
-      h("div", { class: "stack-s", style: "min-width:0" }, h("div", { class: "row" }, h("b", null, rep.heading), chip(stat[0], stat[1], { dot: true })),
+      h("div", { class: "stack-s", style: "min-width:0" }, h("div", { class: "row" }, h("b", null, rep.heading), chip(stat[0], stat[1], { dot: true }), strength),
         h("div", { class: "tiny muted mono" }, fmtDate(rep.at) + " · " + rep.wordsBefore + " → " + (rep.status === "rejected" ? rep.wordsBefore : rep.wordsAfter) + " Wörter · Budget " + rep.budget + (c.paras ? " · " + c.parasUnchanged + " von " + c.paras + " Absätzen unverändert" : "") + ((rep.passes || []).length ? " · " + rep.passes.join(", ") : ""))),
       h("div", { class: "btn-row" },
-        rep.status === "flagged" && !rep.undone && !rep.accepted && revItems(rep).some((x) => x.rev.status === "check") ? btn("Trotz Befund übernehmen", () => acceptRevision(rep), { size: "xs", disabled: !!S.busy }) : null,
-        rep.histId && !rep.undone ? btn("Rückgängig", () => undoRevision(rep), { size: "xs", kind: "ghost", icon: "undo", disabled: !!S.busy }) : null,
+        (rep.status === "flagged" || rep.status === "weakened") && rep.applied !== false && !rep.undone && !rep.accepted && revItems(rep).some((x) => x.rev.status === "check" || x.rev.status === "weakened") ? btn("Trotz Befund übernehmen", () => acceptRevision(rep), { size: "xs", disabled: !!S.busy }) : null,
+        rep.histId && !rep.undone ? btn(rep.status === "weakened" && !rep.accepted ? "Rücknehmen" : "Rückgängig", () => undoRevision(rep), { size: "xs", kind: rep.status === "weakened" && !rep.accepted ? "primary" : "ghost", icon: "undo", disabled: !!S.busy }) : null,
         btn("Abschnitt ansehen", () => { goStage("manuskript"); setTimeout(() => { const el = document.getElementById("ms-" + rep.sid); if (el) el.scrollIntoView({ block: "center" }); }, 60); }, { size: "xs", kind: "ghost", icon: "eye" }))),
     rep.reason ? h("div", { class: "note bad small" }, rep.reason) : null,
     rep.budgetNote ? h("div", { class: "note warn small" }, h("b", null, "Ergänzung passt nicht in das Wortbudget. "), rep.budgetNote) : null,
+    weak.length && !rep.undone && !rep.accepted ? h("div", { class: "note warn small" }, h("b", null, "Abgeschwächt. "), rep.applied === false ? "Die Überarbeitung hat Aussagen abgeschwächt, ohne dass ein Gutachterpunkt das verlangte. Im Autopilot wurde sie nicht übernommen: Der Abschnitt behält den Text vor der Revision, die Punkte bleiben offen. Der verworfene Entwurf liegt unter „Versionen“." : "Die Überarbeitung hat Aussagen abgeschwächt, ohne dass ein Gutachterpunkt das verlangte. Prüfe die Sätze und nimm die Revision zurück, wenn das Argument gelitten hat.",
+      h("ul", { style: "margin:4px 0 0;padding-left:18px" }, weak.slice(0, 6).map((x) => h("li", null, "„" + trunc(x, 160) + "“")))) : null,
     rep.mode === "review" ? h("div", { class: "stack-s" },
       line(v ? res === v.points.length : null, "Kritik behoben", v ? res + " von " + v.points.length + " Punkten" : "nicht geprüft"),
       line(v ? !v.contentLost.length && !(c.lostKeys || []).length : null, "Inhalt und Aussagen erhalten", v && v.contentLost.length ? v.contentLost.length + " mögliche Verluste" : (c.lostKeys || []).length ? "entfallene Zitationen: " + c.lostKeys.join(", ") : ""),
       line(!!c.withinBudget, "Wortzahl in der Vorgabe", c.words + " von max. " + rep.budget + " Wörtern"),
+      hd ? line(!weak.length, "Aussagekraft erhalten", "Abschwächungen je 100 Wörter " + fmt1(hd.before) + " → " + fmt1(hd.after) + (weak.length ? " · " + weak.length + (weak.length === 1 ? " Satz" : " Sätze") + " abgeschwächt" : "") + (hd.asked ? " · eine Anweisung verlangte Einschränkungen" : "")) : null,
+      pr ? line(pr.skipped ? null : true, "Absatzschutz", pr.skipped ? "nicht angewandt: " + pr.skipped : pr.restored.length ? pr.restored.length + (pr.restored.length === 1 ? " nicht betroffener Absatz" : " nicht betroffene Absätze") + " wörtlich wiederhergestellt" : "keine Änderung außerhalb der betroffenen Absätze") : null,
       line(v ? !langN : null, "Keine neuen Redundanzen oder Sprachprobleme", (langN ? langN + " Befunde · " : "") + (hintN ? hintN + " Hinweise der automatischen Textprüfung · " : "") + "Satzlänge im Mittel " + String(c.meanSentence).replace(".", ",") + " Wörter (zuvor " + String(c.meanSentenceBefore).replace(".", ",") + ")"),
       line(rep.cites ? !unsup && !(c.unknownKeys || []).length && !(c.foreignKeys || []).length && !(v && v.citationProblems.length) : null, "Quellen und Zitationen korrekt", (c.unknownKeys || []).length ? "unbekannte Keys: " + c.unknownKeys.join(", ") : (c.foreignKeys || []).length ? "neu zitiert, ohne dass die Quelle vorlag: " + c.foreignKeys.join(", ") : cites.length ? cites.length + " geänderte Aussagen gegen die Quelle geprüft" + (unsup ? ", " + unsup + " nicht gedeckt" : "") : "keine zitierte Aussage geändert")) : null,
     details.length ? h("details", null, h("summary", { class: "small", style: "cursor:pointer" }, details.length + " Hinweise der Prüfung"), h("ul", { class: "small", style: "margin:6px 0 0;padding-left:18px" }, details.map((x) => h("li", null, x)))) : null,
@@ -7387,7 +7570,7 @@ function writingPanel() {
       h("div", { class: "field" }, h("label", { for: "set-clarity" }, "Sprachliche Klarheit"),
         h("input", { type: "range", id: "set-clarity", min: 0, max: 100, step: 10, value: cp.c, oninput: (e) => { st.clarity = Number(e.target.value); describe(); save(); } }), info),
       field("Toleranz über dem Wortziel (%)", inp(st.wordTol == null ? 10 : st.wordTol, (v) => { st.wordTol = Math.min(30, Math.max(0, Number(v) || 0)); save(); }, { id: "set-tol", type: "number", min: 0, max: 30, step: 1 }), "Obergrenze eines Abschnitts ist sein Wortziel plus diese Toleranz."),
-      field("Wortbudget bei Gutachterkorrekturen", sel(st.revBudget || "nogrowth", [{ v: "nogrowth", l: "Keine Erhöhung der Wortzahl (Standard)" }, { v: "target", l: "Wachstum bis zum Wortziel des Abschnitts" }, { v: "limit", l: "Wachstum bis zur Obergrenze" }], (v) => { st.revBudget = v; save(); }, { id: "set-revb" }), "Ergänzungen werden durch das Verdichten redundanter Passagen ausgeglichen.")),
+      field("Wortbudget bei Gutachterkorrekturen", sel(st.revBudget || "nogrowth", [{ v: "nogrowth", l: "Keine Erhöhung der Wortzahl (Standard)" }, { v: "target", l: "Wachstum bis zum Wortziel des Abschnitts" }, { v: "limit", l: "Wachstum bis zur Obergrenze" }], (v) => { st.revBudget = v; save(); }, { id: "set-revb" }), "Bei Platz im Manuskript darf ein Abschnitt bis 5 % über sein Wortziel wachsen. Platz schaffen nur Wiederholungen, Ankündigungen und Füllwörter.")),
     h("div", { class: "grid2" },
       field("Überschrift des Schlussabschnitts (deutsch)", sel(st.conclusionLabel || "Fazit", [{ v: "Fazit", l: "Fazit" }, { v: "Schlussfolgerungen", l: "Schlussfolgerungen" }], (v) => { st.conclusionLabel = v; save(); }, { id: "set-concl" }), "Einleitung und Schlussabschnitt tragen immer die konventionelle Überschrift, englisch „Introduction“ und „Conclusions“. Alle übrigen Überschriften bleiben inhaltsbezogen."),
       h("div", { class: "field" }, h("label", { class: "check small", style: "margin-top:24px" }, h("input", { type: "checkbox", id: "set-commframe", checked: st.commentaryFrame !== false, onchange: (e) => { st.commentaryFrame = e.target.checked; save(); } }), "Commentary: Rahmenüberschriften „Einleitung“ und „Fazit“ verwenden")))));
@@ -7812,6 +7995,9 @@ function selfTestOffline() {
   t("Revision: unveränderte Absätze werden erkannt", () => { const c = changeStats(pA + "\n\n" + pB, pA + "\n\n" + pB.replace("small and non-significant", "small, statistically non-significant")); return eq(c.parasUnchanged + " von " + c.parasAfter + ", " + c.changedSentences.length + " geändert", "1 von 2, 1 geändert"); });
   t("Revision: wiederholte Aussage wird als Redundanz erkannt", () => eq(findRedundancy(pA + "\n\n" + pB + "\n\nIn adults with intellectual disabilities, psychological therapy for anger was associated with a moderate effect size [@R1].", "").length, 1));
   t("Revision: formelhafte Wendungen werden erkannt", () => eq(styleMetrics("It is important to note that sleep plays a crucial role in mental health. Die Diagnostik spielt eine zentrale Rolle.").generic.length, 2));
+  t("Absatzschutz: ein nicht betroffener, geänderter Absatz wird wörtlich wiederhergestellt", () => { const a = pA + "\n\n" + pB; const r = protectParagraphs(a, pA.replace("a moderate", "a clearly moderate") + "\n\n" + pB.replace("small and non-significant", "possibly small"), paragraphPlan(a, [{ item: { quote: "Psychological therapy for anger was associated" } }])); return eq(r.restored.length + " | " + (r.text.split("\n\n")[1] === pB) + " | " + r.text.includes("clearly moderate"), "1 | true | true"); });
+  t("Abschwächungszähler: Treffer je 100 Wörter, Deutsch und Englisch", () => eq([hedgeStats("The effect may be small and could possibly vary.", "en").hits, hedgeStats("Der Effekt könnte möglicherweise eher klein sein.", "de").hits, hedgeCheck(pA, pA.replace("was associated", "may possibly be associated"), "en", false).flag, hedgeCheck(pA, pA.replace("was associated", "may possibly be associated"), "en", true).flag].join(","), "3,3,true,false"));
+  t("Wortbudget: Revision bis 5 % über das Wortziel, solange das Manuskript im Ziel bleibt", () => { const k = S.settings.revBudget; S.settings.revBudget = "nogrowth"; try { const sec = { id: "x", target_words: 500 }; return eq([revisionBudget(sec, 480, "review", 100), revisionBudget(sec, 480, "review", 20), revisionBudget(sec, 480, "review", 0)].join(","), "525,500,480"); } finally { S.settings.revBudget = k; } });
   t("Publikationsformate vollständig hinterlegt", () => { const need = ["policy_brief", "essay", "commentary", "methnote", "protocol", "book_chapter"]; const bad = need.filter((k) => !(TYPES[k] && TYPES[k].write && TYPES[k].outline && TYPES[k].words && TYPES[k].kind === "article")); const groups = Object.values(TYPES).every((x) => TYPE_GROUPS.some((g) => g[0] === x.group)); return bad.length || !groups ? { ok: false, detail: "unvollständig: " + bad.join(", ") } : true; });
   const art = "Title of the Article\n\nIntroduction\n" + "word ".repeat(100) + "\nMethods\n" + "word ".repeat(200) + "\nTable 1. Characteristics of the included studies\nResults\n" + "word ".repeat(100) + "\nAs Table 2 shows, effects were small.\nFigure 1: Flow of participants\nDiscussion\n" + "word ".repeat(100) + "\nReferences\nSmith, J. (2001). A paper.";
   t("Vorbildartikel: Wortverteilung der Abschnitte", () => { const r = sectionShares(art, [{ heading: "Introduction" }, { heading: "Methods" }, { heading: "Results" }, { heading: "Discussion" }]); return eq(r.found + " · " + r.sections.map((x) => Math.round(x.share * 100)).join("/"), "4 · 19/40/22/19"); });

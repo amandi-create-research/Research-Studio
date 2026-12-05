@@ -166,6 +166,9 @@ function makeResponder(state) {
         const src = prompt.split("CLAIMS:\n")[0];
         return JSON.stringify(claims.map((c) => {
           const plain = c.s.replace(/\s*\[n?@[^\]]*\]/g, "").replace(/\.$/, "").trim();
+          /* v2.6: verdicts set by a test for marked sentences */
+          const ov = (state.claimVerdicts || []).find(([m]) => c.s.includes(m));
+          if (ov) return Object.assign({ id: c.id, claim_type: "empirical", flags: [], key: c.key, passage_id: "", passage: "", comment_de: "Testurteil" }, ov[1]);
           if (/always invalid/.test(c.s)) return { id: c.id, verdict: "supported", claim_type: "empirical", flags: [], key: c.key, passage_id: "A", passage: "Prediction models are always invalid for this group", comment_de: "stützt" };
           if (/fully resolved/.test(c.s)) return { id: c.id, verdict: "contradicted", claim_type: "empirical", flags: ["conflict"], key: c.key, passage_id: "A", passage: "Recalibration improved discrimination only modestly", comment_de: "Quelle widerspricht" };
           if (src.includes(plain)) return { id: c.id, verdict: "supported", claim_type: "empirical", flags: [], key: c.key, passage_id: "A", passage: plain, comment_de: "wörtlich in der Quelle" };
@@ -173,8 +176,8 @@ function makeResponder(state) {
         }));
       }
       case "classify": {
-        const items = [...prompt.split("SENTENCES:\n")[1].matchAll(/^(\S+) \| (.+)$/gm)].map((m) => ({ id: m[1], s: m[2] }));
-        return JSON.stringify(items.map((x) => /proceeds in four steps/.test(x.s) ? { id: x.id, claim_type: "none", needs_source: false, marked: false } : /main reason why/.test(x.s) ? { id: x.id, claim_type: "interpretative", needs_source: false, marked: false } : /Roughly a third/.test(x.s) ? { id: x.id, claim_type: "empirical", needs_source: true, marked: false } : { id: x.id, claim_type: "interpretative", needs_source: false, marked: true }));
+        const items = [...prompt.split(/SENTENCES[^\n]*:\n/)[1].split("\n\n")[0].matchAll(/^(\S+) \| (?:[a-z_]+ \| )?(.+)$/gm)].map((m) => ({ id: m[1], s: m[2] }));
+        return JSON.stringify(items.map((x) => /proceeds in four steps/.test(x.s) ? { id: x.id, claim_type: "none", needs_source: false, marked: false } : /main reason why/.test(x.s) ? { id: x.id, claim_type: "interpretative", needs_source: false, marked: false, contested: true } : /Roughly a third/.test(x.s) ? { id: x.id, claim_type: "empirical", needs_source: true, marked: false } : { id: x.id, claim_type: "interpretative", needs_source: false, marked: true }));
       }
       case "abstract": return JSON.stringify({ title_suggestions: ["Titel A", "Titel B", "Titel C"], abstract: ("This perspective argues that the exclusion of people with lifelong cognitive impairment limits the validity of prediction models. ").repeat(5).trim(), keywords: ["intellectual disability", "dementia", "prediction models", "external validity"] });
       case "abscondense": { const max = Number((prompt.match(/at most (\d+) words/) || [])[1]); return cur.split(" ").slice(0, max - 5).join(" ") + "."; }

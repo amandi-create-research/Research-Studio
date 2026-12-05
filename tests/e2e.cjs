@@ -207,7 +207,7 @@ const respond = makeResponder(state);
   state.cutFirstReviewer = true;
   await page.evaluate(() => approveAndContinue("manuskript")); await idle();
   a = await drive("pruefung");
-  const rv = await page.evaluate(() => { const r = S.review; const P0 = r.panel; return { mode: P0.mode, roles: Object.keys(P0.reviewers), plan: P0.editor.plan.map((x) => ({ id: x.id, sel: x.selected, done: x.done, rev: x.rev && x.rev.status, from: x.from })), conflicts: P0.editor.conflicts.length, dnc: P0.editor.do_not_change.length, revs: (r.revisions || []).map((x) => ({ h: x.heading, st: x.status, wb: x.wordsBefore, wa: x.wordsAfter, b: x.budget })), claims: visibleClaims().map((c) => ({ v: c.verdict, s: c.sentence.slice(0, 60), cited: c.cited })), allClaims: (r.claims || []).length, autoRounds: r.autoRounds, cost: S.project.usage }; });
+  const rv = await page.evaluate(() => { const r = S.review; const P0 = r.panel; return { mode: P0.mode, roles: Object.keys(P0.reviewers), plan: P0.editor.plan.map((x) => ({ id: x.id, sel: x.selected, done: x.done, rev: x.rev && x.rev.status, from: x.from })), conflicts: P0.editor.conflicts.length, dnc: P0.editor.do_not_change.length, revs: (r.revisions || []).map((x) => ({ h: x.heading, st: x.status, wb: x.wordsBefore, wa: x.wordsAfter, b: x.budget })), claims: visibleClaims().map((c) => ({ v: c.verdict, s: c.sentence.slice(0, 60), cited: c.cited, basis: c.basis })), allClaims: (r.claims || []).length, autoRounds: r.autoRounds, cost: S.project.usage }; });
   ok("G Begutachtung", "Wissenschaftliches Gutachten: Rollen A und B unabhängig, danach Herausgeber; Revisionsplan mit Quellen-IDs", rv.mode === "scientific" && rv.roles.sort().join() === "A,B" && rv.plan.length === 3 && rv.plan[0].from.join() === "A1,B1", JSON.stringify(rv.plan));
   const revCalls = state.calls.filter((c) => c.kind === "reviewer"); const cutRole = revCalls[0].role; const revReqs = state.requests.filter((r) => r.kind === "reviewer" && r.role === cutRole);
   ok("A Orchestrierung", "Leere, abgeschnittene Gutachterantwort wird einmal mit verdoppeltem Spielraum wiederholt", revCalls[0].cut && revReqs.length >= 2 && revReqs[1].max_tokens === revReqs[0].max_tokens * 2, revReqs.map((r) => r.max_tokens).join(" → "));
@@ -215,11 +215,11 @@ const respond = makeResponder(state);
   const idleSec = await page.evaluate(() => S.settings.idleTimeoutSec || 900);
   ok("G Stabilität", "Gutachten: mittlere Denkstufe, 8000 sichtbare + 6000 Denk-Tokens, zusammengefasste Denkanzeige hält den Datenstrom aktiv; Zeitlimit ohne Datenfluss 900 s", rq.effort === "medium" && rq.max_tokens === 14000 && rq.thinking && rq.thinking.display === "summarized" && idleSec === 900, JSON.stringify({ effort: rq.effort, max: rq.max_tokens, thinking: rq.thinking, idleSec }));
   ok("G Begutachtung", "Herausgeber: Widerspruch zwischen Gutachtern bleibt sichtbar, ein Kommentar bewusst nicht übernommen; nur gravierend-eindeutige Punkte vorausgewählt", rv.conflicts === 1 && rv.dnc === 1 && rv.plan[0].sel && !rv.plan[1].sel && !rv.plan[2].sel);
-  ok("G Revision", "Ausgewählter Punkt gezielt überarbeitet, nach einer Nachbesserung unabhängig geprüft und erst dann erledigt; Abschnitt nicht länger", rv.plan[0].done && rv.plan[0].rev === "verified" && rv.revs.length >= 1 && rv.revs.every((x) => x.st === "rejected" || x.wa <= x.wb), JSON.stringify(rv.revs));
+  ok("G Revision", "Ausgewählter Punkt gezielt überarbeitet, unabhängig geprüft (seit 2.6: Teilbehebung ohne Inhaltsverlust angenommen) und erst dann erledigt; Abschnitt nicht länger", rv.plan[0].done && rv.plan[0].rev === "verified" && rv.revs.length >= 1 && rv.revs.every((x) => x.st === "rejected" || x.wa <= x.wb), JSON.stringify(rv.revs));
   const cv = (v) => rv.claims.filter((c) => c.v === v).length;
   if (process.env.DEBUG) console.log("DEBUG uncited:", JSON.stringify(await page.evaluate(() => ({ uncited: (S.review.claims || []).filter((c) => !c.cited).map((c) => [c.verdict, c.sentence.slice(0, 50)]), sec0: S.sections[S.project.outline[0].id].text.slice(0, 400), kinds: null }))), JSON.stringify(state.calls.reduce((m, c) => { m[c.kind] = (m[c.kind] || 0) + 1; return m; }, {})));
   ok("C Aussagen", "Alle substanziellen Aussagen erhalten einen Status, auch Sätze ohne Zitation", rv.claims.length >= 20 && rv.claims.every((c) => c.v) && cv("unsupported") >= 1 && cv("interpretation_unlabeled") >= 1, JSON.stringify({ n: rv.claims.length, all: rv.allClaims, sup: cv("supported"), uns: cv("unsupported"), unl: cv("interpretation_unlabeled"), con: cv("contradicted"), unv: cv("unverifiable") }));
-  ok("C Aussagen", "Sicherung: „gestützt“ ohne auffindbare Stelle wird zu „nicht prüfbar“ herabgestuft; Widerspruch wird erkannt", rv.claims.some((c) => /always invalid/.test(c.s) && c.v === "unverifiable") && rv.claims.some((c) => /fully resolved/.test(c.s) && c.v === "contradicted"));
+  ok("C Aussagen", "Sicherung (seit 2.6): „gestützt“ ohne wörtliche Stelle bleibt bei reinem Abstract gestützt mit Grundlage „Abstract“, bei Volltext „vereinbar“; Widerspruch wird erkannt", rv.claims.some((c) => /always invalid/.test(c.s) && ((c.v === "supported" && c.basis === "Abstract") || (c.v === "consistent" && /^Volltext/.test(c.basis || "")))) && rv.claims.some((c) => /fully resolved/.test(c.s) && c.v === "contradicted"), JSON.stringify(rv.claims.filter((c) => /always invalid/.test(c.s))));
   ok("G Revision", "Automatische Revisionsrunden bleiben begrenzt; der Autopilot hält geordnet am Kontrollpunkt", a && a.kind === "approve" && a.stage === "pruefung" && rv.autoRounds <= 2, JSON.stringify(a) + " Runden " + rv.autoRounds);
   /* claims: outdated only rechecked */
   const before = state.calls.filter((c) => c.kind === "claims").length;
@@ -790,6 +790,63 @@ const respond = makeResponder(state);
   });
   ok("O Revision", "maxRevCycles hat den Standard 1; ein Punkt mit „partial“ wird nicht automatisch erneut überarbeitet; Wiederholung nur für kritische Punkte mit „unresolved“", o5.def === 1 && o5.a.join() === "false,false,false" && o5.b.join() === "false,true,false,false,true", JSON.stringify(o5));
   ok("O Revision", "Prüfung der Revision: „resolved“ auch bei abweichender Formulierung; „partial“ gilt ohne Inhaltsverlust als angenommen", o5.acc.join() === "true,false" && o5.vp.includes("\"resolved\" if the concrete problem is fixed, even if the wording differs from the reviewer's suggestion"), JSON.stringify(o5.acc));
+  /* ===================== v2.6 Part 2: claim check with evidence rate ===================== */
+  state.claimVerdicts = [["PV-CONS", { verdict: "consistent" }], ["PV-GEN", { verdict: "supported", flags: ["generalization"] }], ["PV-NUM", { verdict: "supported", flags: ["numeric"] }], ["PV-ABS", { verdict: "supported", passage: "This passage does not appear anywhere in the abstract of the cited study", passage_id: "A" }], ["PV-POP", { verdict: "supported", flags: ["population"] }]];
+  const pq1 = await page.evaluate(async () => {
+    const r = S.records.find((x) => x.abstract && !x.fulltext); const sid = S.project.outline.find(isWritable).id;
+    const mk = (m) => ({ id: "T" + m, sid, sentence: m + " The main finding was a moderate association with cognitive decline [@" + r.key + "].", keys: [r.key], unknownKeys: [], cited: true });
+    const res = await checkClaimBatch(["PV-CONS", "PV-GEN", "PV-NUM", "PV-ABS", "PV-POP"].map(mk), claimChunkCache());
+    return { by: Object.fromEntries(res.map((c) => [c.id.slice(1), { v: c.verdict, sel: c.selected, basis: c.basis, com: c.comment_de }])), rate: evidenceRate(res).pct };
+  });
+  state.claimVerdicts = null;
+  const B = pq1.by;
+  ok("P Aussagen", "Simulierte Antwort „consistent“ ist nicht vorausgewählt und zählt für die Belegquote", B["PV-CONS"].v === "consistent" && !B["PV-CONS"].sel && pq1.rate === 80, JSON.stringify(pq1));
+  ok("P Aussagen", "Gestützte Aussage mit Flag generalization (oder population) bleibt gestützt, nur Hinweis; mit Flag numeric wird sie „overstated“ und ist vorausgewählt", B["PV-GEN"].v === "supported" && !B["PV-GEN"].sel && /Hinweis: Übergeneralisierung/.test(B["PV-GEN"].com) && B["PV-POP"].v === "supported" && B["PV-NUM"].v === "overstated" && B["PV-NUM"].sel && /Herabgestuft wegen: Zahl weicht ab/.test(B["PV-NUM"].com), JSON.stringify(B));
+  ok("P Aussagen", "Quelle nur als Abstract, keine gefundene Stelle: bleibt „supported“, Grundlage „Abstract“, kein Revisionspunkt", B["PV-ABS"].v === "supported" && B["PV-ABS"].basis === "Abstract" && !B["PV-ABS"].sel, JSON.stringify(B["PV-ABS"]));
+  const pq2 = await page.evaluate(() => {
+    const rv = S.review; const keep = rv.claims; const sid = S.project.outline.find(isWritable).id;
+    const mk = (i, v, extra) => Object.assign({ id: "Z" + i, sid, sentence: "Satz " + i + " mit Beleg [@R1].", keys: ["R1"], cited: true, verdict: v, flags: [], type: "empirical", selected: false, done: false }, extra || {});
+    const set = (list) => { rv.claims = list; applyClaimPreselection(list); S.view = "project"; S.stage = "pruefung"; S.claimFilter = "all"; render(); const el = document.querySelector("#cl-rate"); const ch = el && el.querySelector(".chip");
+      return { text: el ? el.textContent : "", level: el ? el.dataset.level : "", kind: ch ? ch.className : "", sel: list.filter((c) => c.selected).map((c) => c.id).join(",") }; };
+    const a = set([...Array.from({ length: 6 }, (x, i) => mk(i, "supported")), mk(6, "consistent"), mk(7, "consistent"), mk(8, "overstated", { flags: ["population"] }), mk(9, "unsupported"), mk(10, "unverifiable")]);
+    const csv = buildClaimsCsv(); const rep = buildReport([]);
+    const b = set([...Array.from({ length: 9 }, (x, i) => mk(i, i % 2 ? "consistent" : "supported")), mk(9, "contradicted", { flags: ["conflict"] })]);
+    const c = set([...Array.from({ length: 7 }, (x, i) => mk(i, "supported")), mk(7, "overstated"), mk(8, "unsupported"), mk(9, "overstated", { flags: ["causal"] })]);
+    const d = set([...Array.from({ length: 6 }, (x, i) => mk(i, "supported")), mk(6, "overstated"), mk(7, "unsupported"), mk(8, "unsupported"), mk(9, "contradicted")]);
+    rv.claims = keep; S.claimFilter = "work"; render();
+    return { a, b, c, d, csv: /Zählt für die Belegquote/.test(csv.split("\r\n")[0]) && /Belegquote: 80 % \(gut belegt\)/.test(csv), rep: /- Belegquote: 80 % \(gut belegt\)\. 8 von 10 Aussagen sind gestützt oder mit den Quellen vereinbar\. Das ist ein gutes Ergebnis\./.test(rep) && /Ab 80 % gestützter oder vereinbarer Aussagen gilt ein Manuskript als gut belegt/.test(rep) };
+  });
+  ok("P Aussagen", "8 von 10 gestützt oder vereinbar ergibt 80 %, grün, „gut belegt“, mit dem Satz aus 2.4; im Prüfbericht und in der CSV", pq2.a.level === "good" && /\bok\b/.test(pq2.a.kind) && pq2.a.text.includes("Belegquote 80 % · gut belegt") && pq2.a.text.includes("8 von 10 Aussagen sind gestützt oder mit den Quellen vereinbar. Das ist ein gutes Ergebnis.") && pq2.a.sel === "" && pq2.csv && pq2.rep, JSON.stringify({ a: pq2.a, csv: pq2.csv, rep: pq2.rep }));
+  ok("P Aussagen", "Ein widersprochener Satz ist bei 90 % Belegquote trotzdem vorausgewählt; unter 80 % zusätzlich überdehnte und nicht gestützte Aussagen; 70 % gelb, 60 % rot", pq2.b.sel === "Z9" && /Belegquote 90 %/.test(pq2.b.text) && pq2.c.level === "fair" && /\bwarn\b/.test(pq2.c.kind) && /überwiegend belegt/.test(pq2.c.text) && pq2.c.sel === "Z7,Z8,Z9" && pq2.d.level === "low" && /\bbad\b/.test(pq2.d.kind) && /Belegung überarbeiten/.test(pq2.d.text), JSON.stringify({ b: pq2.b, c: pq2.c, d: pq2.d }));
+  const pq3 = await page.evaluate(async (pid) => {
+    const rv = S.review; const keep = JSON.stringify(rv.claims || []); const sid = S.project.outline.find(isWritable).id;
+    rv.claims = [{ id: "Cold1", sid, sentence: "Ein älterer Satz mit Beleg [@R1].", keys: ["R1"], cited: true, verdict: "partial", selected: true, done: false, comment_de: "früher teilweise" }];
+    await Store.save(P.part(pid, "review"), rv); await openProject(pid); S.stage = "pruefung"; S.claimFilter = "all"; render();
+    const c = S.review.claims[0]; const row = [...document.querySelectorAll(".rec")].find((e) => e.textContent.includes("Ein älterer Satz mit Beleg"));
+    const out = { v: c.verdict, sel: c.selected, shown: !!row && row.textContent.includes("teilweise gestützt (frühere Prüfung)"), box: !!(row && row.querySelector("input[type=checkbox]")), auto: pendingRevisionItems(true).some((x) => x.id === "Cold1") };
+    S.review.claims = JSON.parse(keep); await Store.save(P.part(pid, "review"), S.review); S.claimFilter = "work"; render();
+    return out;
+  }, pidK);
+  ok("P Aussagen", "Altes Projekt mit „partial“ zeigt „teilweise gestützt (frühere Prüfung)“ ohne Vorauswahl; von Hand wählbar", pq3.v === "partial" && pq3.sel === false && pq3.shown && pq3.box && !pq3.auto, JSON.stringify(pq3));
+  const pq4 = await page.evaluate(() => {
+    const p = S.project; const W = p.outline.filter(isWritable); const disc = W.find((s) => secRole(p, s) === "discussion"); const body = W.find((s) => secRole(p, s) === "body");
+    const pw = promptWrite(p, body, buildWriteContext(body)); const pc = promptClaims("SRC", [{ id: "c1", keys: ["R1"], sentence: "x" }]); const pr = promptRevise(p, body, "Text.", "1. x", "");
+    const pd = promptWrite(p, disc, buildWriteContext(disc)); const keepD = p.dataBasisLimitation; p.dataBasisLimitation = true; const pd2 = promptWrite(p, disc, buildWriteContext(disc)); const pr2 = promptRevise(p, body, "Text.", "1. x", ""); p.dataBasisLimitation = keepD;
+    const pcl = promptClassify(p, [{ id: "u1", sentence: "x", role: "conclusion" }]);
+    S.view = "project"; S.stage = "manuskript"; render(); const cb = document.querySelector("#ms-databasis");
+    return { w: pw.includes(CLAIM_FIT_RULE) && pw.includes(CLAIM_FIT_WRITE), c: pc.includes(CLAIM_FIT_RULE) && pc.includes('"supported"|"consistent"|"overstated"|"contradicted"|"unsupported"|"unverifiable"') && !pc.includes('"partial"'), r: pr.includes(CLAIM_FIT_RULE),
+      lim: pd.includes(DATA_BASIS_RULE) && !pw.includes(DATA_BASIS_RULE) && pr.includes(DATA_BASIS_RULE), lim2: !pd2.includes(DATA_BASIS_RULE) && pd2.includes("DATA BASIS:") && !pr2.includes(DATA_BASIS_RULE), cls: /contested: for interpretative/.test(pcl) && /u1 \| conclusion \| x/.test(pcl), ui: !!cb && !cb.checked && keepD === false };
+  });
+  ok("P Aussagen", "promptWrite und promptClaims (und promptRevise) enthalten CLAIM_FIT_RULE; promptClaims kennt die neue Skala ohne „partial“", pq4.w && pq4.c && pq4.r, JSON.stringify(pq4));
+  ok("P Aussagen", "Limitationen: Diskussion und Revision erhalten die Regel gegen Abstract-, Volltext- und KI-Limitationen; Projekteinstellung „Datengrundlage als Limitation nennen“ (Standard aus) hebt sie auf", pq4.lim && pq4.lim2 && pq4.ui, JSON.stringify(pq4));
+  const pq5 = await page.evaluate(() => {
+    const cv = (x, role) => classifyVerdict(x, role).verdict;
+    const k = [cv({ claim_type: "interpretative", needs_source: false, marked: false, contested: false }, "conclusion"), cv({ claim_type: "interpretative", marked: false, contested: true }, "body"), cv({ claim_type: "hypothesis", marked: true }, "body"), cv({ claim_type: "empirical", needs_source: true }, "body"), cv({ claim_type: "none" }, "body"), cv({ claim_type: "interpretative", marked: false }, "discussion")];
+    const ins = claimInstruction({ cited: true, verdict: "overstated", sentence: "S [@R1].", comment_de: "kausal formuliert", key: "R1", passage: "P", location: "Abstract" });
+    return { k: k.join(","), ins, sel: [claimPreselect({ verdict: "argument" }, null), claimResolved({ verdict: "argument" }), claimResolved({ verdict: "consistent" })].join(",") };
+  });
+  ok("P Aussagen", "Sätze ohne Zitation: Kennzeichnung nur, wenn eine strittige empirische Behauptung als Tatsache erscheint; die eigene Argumentation (auch Zusammenfassung in Einleitung, Diskussion, Fazit) bleibt ohne Kennzeichnung", pq5.k === "argument,interpretation_unlabeled,interpretation,unsupported,none,argument" && pq5.sel === "false,true,true", JSON.stringify(pq5));
+  ok("P Aussagen", "Anweisung für markierte Aussagen: nur die Abweichung korrigieren, Aussagekraft behalten, präzisieren statt abschwächen, höchstens eine einschränkende Wendung", pq5.ins.includes("ist überdehnt (kausal formuliert). Korrigiere nur die genannte Abweichung (Zahl, Population, Kausalsprache oder Widerspruch). Behalte die Aussagekraft und das Argument. Präzisiere statt abzuschwächen: nenne Population, Design oder Größenordnung. Füge keine pauschale Einschränkung hinzu, höchstens eine einschränkende Wendung."), pq5.ins);
   ok("Regression", "Keine JavaScript-Fehler im gesamten Durchlauf", !errs.length, errs.slice(0, 3).join(" || "));
   const bad = results.filter((r) => !r.ok);
   fs.writeFileSync(path.join(OUT, "results.json"), JSON.stringify({ at: new Date().toISOString(), passed: results.length - bad.length, total: results.length, results, metrics, mock: true }, null, 1));

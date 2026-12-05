@@ -286,8 +286,8 @@ const respond = makeResponder(state);
   ok("G Abschnittsweise", "Zusammenführung: Nummerierung der Überschrift wird ignoriert, nicht überlappende Zitate bleiben getrennt, Sortierung nach Schweregrad", mergeUnit.length === 2 && mergeUnit[0][0] === "major" && mergeUnit[0][1] === 2 && /Ergänzend: A/.test(mergeUnit[0][2]) && mergeUnit[1][2] === "C", JSON.stringify(mergeUnit));
   const swPrompt = state.calls.filter((c) => c.kind === "reviewer" && /REVIEW SCOPE: ONE SECTION/.test(c.prompt)).pop().prompt;
   const glPrompt = state.calls.filter((c) => c.kind === "reviewer" && /REVIEW SCOPE: MANUSCRIPT MAP/.test(c.prompt)).pop().prompt;
-  ok("G Abschnittsweise", "Abschnittsaufruf: Kontext, Gliederung mit Rolle und Funktion, Nachbarabsätze und nur die Quellen des Abschnitts; höchstens 4 Punkte und kompakte Ausgabe", /OUTLINE OF THE MANUSCRIPT/.test(swPrompt) && /\[role: /.test(swPrompt) && /END OF THE PRECEDING SECTION/.test(swPrompt) && /At most 4 issues/.test(swPrompt) && /SOURCE LEGEND \(keys cited in this section\)/.test(swPrompt) && /at most 40 words/.test(swPrompt) && /without indentation/.test(swPrompt) && !/"verdict_de"/.test(swPrompt));
-  ok("G Abschnittsweise", "Gesamtdurchgang: kompakte Karte mit allen Überschriften, Einleitung und Schluss vollständig; höchstens 6 Makropunkte, nur hier Gesamturteil (höchstens 80 Wörter)", /MANUSCRIPT MAP/.test(glPrompt) && /At most 6 issues/.test(glPrompt) && /"verdict_de"/.test(glPrompt) && /at most 80 words/.test(glPrompt) && /paragraphs? omitted/.test(glPrompt));
+  ok("G Abschnittsweise", "Abschnittsaufruf: Kontext, Gliederung mit Rolle und Funktion, Nachbarabsätze und nur die Quellen des Abschnitts; höchstens 2 Punkte (seit 2.6) und kompakte Ausgabe", /OUTLINE OF THE MANUSCRIPT/.test(swPrompt) && /\[role: /.test(swPrompt) && /END OF THE PRECEDING SECTION/.test(swPrompt) && /At most 2 issues/.test(swPrompt) && /SOURCE LEGEND \(keys cited in this section\)/.test(swPrompt) && /at most 40 words/.test(swPrompt) && /without indentation/.test(swPrompt) && !/"verdict_de"/.test(swPrompt));
+  ok("G Abschnittsweise", "Gesamtdurchgang: kompakte Karte mit allen Überschriften, Einleitung und Schluss vollständig; höchstens 5 Makropunkte (seit 2.6), nur hier Gesamturteil (höchstens 80 Wörter)", /MANUSCRIPT MAP/.test(glPrompt) && /At most 5 issues/.test(glPrompt) && /"verdict_de"/.test(glPrompt) && /at most 80 words/.test(glPrompt) && /paragraphs? omitted/.test(glPrompt));
   /* 429 once: from then on one call at a time, review complete, message visible in the panel */
   state.reviewerDelayMs = 250; state.rate429At = 2; state.secSeen429 = 0; state.req429 = null; r0v = state.requests.length;
   await page.evaluate(() => { S.review.panel = null; doReviewPanel("scientific", "sections"); }); await page.waitForTimeout(200); await idle();
@@ -668,7 +668,7 @@ const respond = makeResponder(state);
   await page.evaluate(() => { S.view = "project"; S.stage = "manuskript"; render(); document.querySelector("#fr-check").click(); }); await idle();
   const m1 = await page.evaluate(() => { const f = S.project.framing; const note = (document.querySelector("#fr-note") || {}).textContent || "";
     return { match: f.match, n: f.instructions.length, sec: f.instructions.map((x) => x.section), score: f.score, pv: f.promptVersion, txt: /Das Fazit beantwortet die Frage der Einleitung nicht/.test(note) && /Anweisungen/.test(note) && /Rubrik 13 von 20 Punkten/.test(note), revise: !!document.querySelector("#fr-revise"), todo: framingTodo(S.project).filter((x) => !x.keys).map((x) => x.sec.heading) }; });
-  ok("M Rahmung", "checkFraming erkennt bei simulierter Antwort ein Fazit, das die Frage nicht beantwortet, und erzeugt Anweisungen; Hinweis mit „Rahmung überarbeiten“ in der Etappe Manuskript", m1.match === "no" && m1.n === 2 && m1.sec.every((x) => x === "Fazit") && m1.score === 13 && m1.pv === "2.5.0" && m1.txt && m1.revise && m1.todo.length === 2 && m1.todo.every((x) => x === "Fazit"), JSON.stringify(m1));
+  ok("M Rahmung", "checkFraming erkennt bei simulierter Antwort ein Fazit, das die Frage nicht beantwortet, und erzeugt Anweisungen; Hinweis mit „Rahmung überarbeiten“ in der Etappe Manuskript", m1.match === "no" && m1.n === 2 && m1.sec.every((x) => x === "Fazit") && m1.score === 13 && m1.pv === "2.6.0" && m1.txt && m1.revise && m1.todo.length === 2 && m1.todo.every((x) => x === "Fazit"), JSON.stringify(m1));
   await page.locator("#fr-note").locator("xpath=ancestor::section[1]").screenshot({ path: path.join(OUT, "shots", "26-rahmung.png") });
   /* "Rahmung überarbeiten": instructions through reviseCore, then a new check */
   state.framingNo = false; const mc1 = state.calls.length;
@@ -706,20 +706,90 @@ const respond = makeResponder(state);
   const m5b = await page.evaluate(() => { const r = (S.settings.qualityRuns || [])[0] || {}; render(); const rows = document.querySelectorAll("#qc-table tbody tr").length; const csv = qualityCsv(); S.settings.modelSecond = ""; S.view = "project"; render();
     return { score: r.score, max: r.max, pv: r.promptVersion, pid: r.projectId === S.project.id, at: !!r.at, items: (r.items || []).length, rows, head: csv.split("\r\n")[0], row: csv.split("\r\n")[1] }; });
   const qReq = state.requests.filter((r) => r.kind === "quality").pop();
-  ok("M Rahmung", "Qualitätsprüfung unter Einstellungen › Erweitert speichert Punktwert (FRAMING_RUBRIC), Datum, Projekt und PROMPT_VERSION; Zweitmodell bevorzugt; Tabelle und CSV-Export", !m5.dis && m5b.score === 17 && m5b.max === 20 && m5b.items === 10 && m5b.pv === "2.5.0" && m5b.pid && m5b.at && qReq && qReq.model === "claude-sonnet-5-5" && m5b.rows === 1 && /Prompt-Version/.test(m5b.head) && /;17;20;/.test(m5b.row) && /;2\.5\.0;/.test(m5b.row), JSON.stringify({ m5, m5b, model: qReq && qReq.model }));
+  ok("M Rahmung", "Qualitätsprüfung unter Einstellungen › Erweitert speichert Punktwert (FRAMING_RUBRIC), Datum, Projekt und PROMPT_VERSION; Zweitmodell bevorzugt; Tabelle und CSV-Export", !m5.dis && m5b.score === 17 && m5b.max === 20 && m5b.items === 10 && m5b.pv === "2.6.0" && m5b.pid && m5b.at && qReq && qReq.model === "claude-sonnet-5-5" && m5b.rows === 1 && /Prompt-Version/.test(m5b.head) && /;17;20;/.test(m5b.row) && /;2\.6\.0;/.test(m5b.row), JSON.stringify({ m5, m5b, model: qReq && qReq.model }));
   /* prompt version with every written or revised section and in the AI log */
   const m6 = await page.evaluate(async () => {
     const logs = await loadAiLogs(S.project.id); const au = buildAudit(logs);
     const secPv = ["s_b1", "s_d", "s_c", "s_o"].map((id) => S.sections[id].promptVersion);
     await openProject("p_legacy24roles"); const legacy = S.project.framing;
-    return { secPv, logs: logs.length, allPv: logs.every((l) => l.promptVersion === "2.5.0"), audit: au.aiCalls.every((c) => c.promptVersion === "2.5.0") && au.sections["Fazit"].promptVersion === "2.5.0", legacy };
+    return { secPv, logs: logs.length, allPv: logs.every((l) => l.promptVersion === "2.6.0"), audit: au.aiCalls.every((c) => c.promptVersion === "2.6.0") && au.sections["Fazit"].promptVersion === "2.6.0", legacy };
   });
-  ok("M Rahmung", "PROMPT_VERSION 2.5.0 wird mit jedem geschriebenen oder revidierten Abschnitt und im KI-Protokoll gespeichert; altes Projekt öffnet ohne Klammerprüfung", m6.secPv.every((x) => x === "2.5.0") && m6.logs > 10 && m6.allPv && m6.audit && m6.legacy === null && m3.hist === "2.5.0" && m3.pv === "2.5.0", JSON.stringify(Object.assign({}, m6, { hist: m3.hist })));
+  ok("M Rahmung", "PROMPT_VERSION (seit 2.6: 2.6.0) wird mit jedem geschriebenen oder revidierten Abschnitt und im KI-Protokoll gespeichert; altes Projekt öffnet ohne Klammerprüfung", m6.secPv.every((x) => x === "2.6.0") && m6.logs > 10 && m6.allPv && m6.audit && m6.legacy === null && m3.hist === "2.6.0" && m3.pv === "2.6.0", JSON.stringify(Object.assign({}, m6, { hist: m3.hist })));
   /* ===================== v2.5 Part 5: offline self-test ===================== */
   const nc0 = state.calls.length;
   const n1 = await page.evaluate(() => { const pid = S.project.id, nr = S.records.length; const r = selfTestOffline(); const names = ["Rollen-Fallback für Gliederungen", "Rollen-Fallback: DFG", "Gliederungsprüfung", "Kernquellen: Auswahl", "Gutachterteile"];
     return { n: r.length, bad: r.filter((x) => !x.ok).map((x) => x.name + ": " + x.detail), found: names.map((n) => r.some((x) => x.name.startsWith(n) && x.ok)), same: S.project.id === pid && S.records.length === nr && !S.records.some((x) => x.key === "T1") }; });
   ok("N Selbsttest", "Offline-Selbsttest prüft zusätzlich Rollen-Fallback, validateOutline, Kernquellenauswahl und Zusammenführung der Gutachterteile, ohne API-Aufruf und ohne Projektdaten zu verändern", !n1.bad.length && n1.found.every(Boolean) && n1.same && state.calls.length === nc0, JSON.stringify(n1));
+  /* ===================== v2.6 Part 1: calibrated review ===================== */
+  const allRevPrompts = state.calls.filter((c) => c.kind === "reviewer" && c.prompt).map((c) => c.prompt);
+  ok("O Gutachten", "Alle gesendeten Gutachterprompts enthalten REVIEW_PROTECT, eine Schwelle und den Satz zu leeren Ergebnissen; „h-index“ kommt nicht mehr vor", allRevPrompts.length > 10 && allRevPrompts.every((t) => t.includes("Do not ask to soften, hedge or qualify a claim") && /Raise an issue only if at least one of the following applies/.test(t) && t.includes("Returning no issues is a valid and expected answer for a sound section.") && !/h-index/i.test(t) && /You are an experienced and fair reviewer for/.test(t)), String(allRevPrompts.length));
+  const o1 = await page.evaluate(async (pid) => {
+    await openProject(pid); const p = S.project; const sec = reviewSections(p)[1]; const keep = p.reviewStrictness;
+    const get = (lv) => { p.reviewStrictness = lv; return { s: promptReviewSection(p, "A", "scientific", sec), g: promptReviewGlobal(p, "B", "scientific"), w: promptReviewer(p, "X", "single"), o: promptReview(p, "MS", "") }; };
+    delete p.reviewStrictness; const def = strictnessOf(p); const b = get("balanced"), st = get("strict"), le = get("lenient"); p.reviewStrictness = keep;
+    const has = (t, k) => t.includes(REVIEW_THRESHOLD_ITEMS[k]);
+    const prot = (t) => t.includes(REVIEW_PROTECT);
+    return { def, b: { two: /At most 2 issues/.test(b.s), five: /At most 5 issues/.test(b.g), eight: /At most 8 issues/.test(b.w) && /At most 8 issues/.test(b.o), abcd: ["a", "b", "c", "d"].every((k) => has(b.s, k)) && !has(b.s, "e"), prot: [b.s, b.g, b.w, b.o].every(prot), noH: ![b.s, b.g, b.w, b.o].some((t) => /h-index/i.test(t)), noDemand: !/demanding reviewer/.test(b.s) },
+      st: { three: /At most 3 issues/.test(st.s), e: has(st.s, "e") && has(st.o, "e"), demand: /Apply the standard of a demanding reviewer at a leading journal\./.test(st.s) },
+      le: { ab: has(le.s, "a") && has(le.s, "b") && !has(le.s, "c") && !has(le.s, "d"), two: /At most 2 issues/.test(le.s) },
+      focusA: /whether limitations that change the interpretation of the evidence are acknowledged/.test(REVIEWERS.A.focus(p)) && !/causal reasoning, limitations and/.test(REVIEWERS.A.focus(p)),
+      scope: { draft: reviewScopeClause(Object.assign({}, p, { type: "narrative" }), "scientific"), sub: reviewScopeClause(Object.assign({}, p, { type: "scoping" }), "submission"), dev: reviewScopeClause(Object.assign({}, p, { type: "systematic", describeWorkflow: true }), "developmental") } };
+  }, pidK);
+  ok("O Gutachten", "Strenge „ausgewogen“ ist Standard (auch für alte Projekte): Schwelle (a) bis (d), REVIEW_PROTECT in Abschnitt, Gesamtdurchgang, Einzelaufruf und älterem Pfad; höchstens 2 / 5 / 8 Punkte", o1.def === "balanced" && Object.values(o1.b).every(Boolean), JSON.stringify(o1.b));
+  ok("O Gutachten", "Strenge „streng“: höchstens 3 Punkte je Abschnitt, Schwelle mit (e), Maßstab einer führenden Zeitschrift; „wohlwollend“: nur (a) und (b)", Object.values(o1.st).every(Boolean) && Object.values(o1.le).every(Boolean), JSON.stringify({ st: o1.st, le: o1.le }));
+  const absRule = "Never raise as an issue or as a limitation that sources were assessed from their abstracts or that full texts were unavailable.";
+  ok("O Gutachten", "Gutachter A prüft Limitationen nur, soweit sie die Interpretation ändern; Abstract-Satz gilt in allen Modi; Scoping/systematisch: Datengrundlage gehört in die Methodik", o1.focusA && [o1.scope.draft, o1.scope.sub, o1.scope.dev].every((t) => t.includes(absRule)) && /belongs in the methods section/.test(o1.scope.sub) && /Methodological transparency is in scope/.test(o1.scope.sub) && /never ask to present it as a limitation/.test(o1.scope.sub) && /OUT OF SCOPE/.test(o1.scope.draft) && !/OUT OF SCOPE/.test(o1.scope.dev) && /belongs in the methods section/.test(o1.scope.dev) && !/belongs in the methods/.test(o1.scope.draft), JSON.stringify(o1.scope));
+  /* section-wise run with a request to soften the thesis: empty section answers are complete results, the editor moves the request to do_not_change */
+  state.softenPoint = true; let o2r = state.requests.length; const o2c = state.calls.length;
+  await page.evaluate(() => { S.settings.reviewScope = "sections"; S.stage = "pruefung"; S.review.panel = null; render(); doReviewPanel("scientific", "sections"); }); await page.waitForTimeout(200); await idle();
+  state.softenPoint = false;
+  const o2 = await page.evaluate(() => { const P0 = S.review.panel; const ids = P0.partIds.filter((id) => id !== "global");
+    const zero = Object.values(P0.reviewers).flatMap((g) => ids.map((id) => g.parts[id]).filter((x) => x && x.issues.length === 0));
+    const soft = Object.values(P0.reviewers).flatMap((g) => g.issues).find((x) => /stärker einschränken/.test(x.issue_de));
+    const d = soft && P0.editor.do_not_change.find((x) => x.ids.includes(soft.id)); const inPlan = soft ? P0.editor.plan.filter((x) => (x.from || []).includes(soft.id)) : [];
+    return { strict: P0.strict, zero: zero.length, zeroDone: zero.every((x) => x.status === "done" && !x.code), complete: Object.values(P0.reviewers).every((g) => g.doneParts === g.totalParts && !g.partial && !g.failed), soft: soft && soft.id, dnc: d ? { reason: d.reason_de, guard: !!d.guard } : null, selected: inPlan.some((x) => x.selected), plan: P0.editor.plan.length, ui: (document.querySelector("#rv-strict") || {}).value || "", opts: [...document.querySelectorAll("#rv-strict option")].map((o) => o.textContent), chips: (document.querySelector("#rv-chips") || {}).textContent || "" }; });
+  const edP = (state.calls.slice(o2c).find((c) => c.kind === "editor") || {}).prompt || "";
+  ok("O Gutachten", "Abschnittsantworten mit 0 Punkten werden als gültige, vollständige Ergebnisse gespeichert (Status „fertig“, Gutachten vollständig)", o2.zero >= 4 && o2.zeroDone && o2.complete, JSON.stringify({ zero: o2.zero, zeroDone: o2.zeroDone, complete: o2.complete }));
+  ok("O Gutachten", "Ein Punkt „Bitte stärker einschränken“ ohne Fehlaussage landet beim Herausgeber in do_not_change und ist nicht vorausgewählt", o2.soft && o2.dnc && !o2.dnc.guard && /Abschwächung/.test(o2.dnc.reason) && !o2.selected && /DO NOT CHANGE: Move the following comments/.test(edP) && /requests to soften, qualify or add caution to a claim without naming a concrete misstatement/.test(edP) && /demands for additional limitations/.test(edP) && /assessing sources from their abstracts/.test(edP) && /lengthen the manuscript without changing a conclusion/.test(edP) && /contradict the approved argument plan/.test(edP), JSON.stringify(o2));
+  ok("O Gutachten", "Strenge ist im Begutachtungspanel sichtbar und wählbar (wohlwollend, ausgewogen, streng; Standard ausgewogen)", o2.strict === "balanced" && o2.ui === "balanced" && o2.opts.join("|") === "Strenge: wohlwollend|Strenge: ausgewogen|Strenge: streng" && /Strenge: ausgewogen/.test(o2.chips), JSON.stringify({ ui: o2.ui, opts: o2.opts }));
+  /* strict: new run, three points per section call */
+  o2r = state.requests.length; const o3c = state.calls.length;
+  await page.evaluate(() => { const sel = document.querySelector("#rv-strict"); sel.value = "strict"; sel.dispatchEvent(new Event("change")); }); await page.waitForTimeout(100);
+  await page.evaluate(() => doReviewPanel("scientific", "sections")); await page.waitForTimeout(200); await idle();
+  const o3 = await page.evaluate(() => ({ strict: S.review.panel.strict, proj: S.project.reviewStrictness, done: !!S.review.panel.editor }));
+  const o3p = state.calls.slice(o3c).filter((c) => c.kind === "reviewer" && /REVIEW SCOPE: ONE SECTION/.test(c.prompt));
+  ok("O Gutachten", "Wechsel auf „streng“ startet eine neue Begutachtung; Abschnittsaufrufe fordern dann höchstens 3 Punkte an", o3.strict === "strict" && o3.proj === "strict" && o3.done && o3p.length >= 4 && o3p.every((c) => /At most 3 issues/.test(c.prompt) && /\(e\) a relevant counterargument/.test(c.prompt)), JSON.stringify(Object.assign({ n: o3p.length }, o3)));
+  await page.evaluate(() => { S.project.reviewStrictness = "balanced"; saveProjectSoon(); });
+  const o4 = await page.evaluate(() => {
+    const mk = (n, sev, sec, part) => ({ severity: sev, section: sec, quote: "zitat nummer " + n + " ganz eigene stelle " + n, issue_de: "Punkt " + n, part });
+    const many = Array.from({ length: 12 }, (x, i) => mk(i, i < 2 ? "major" : "minor", "Abschnitt " + (i % 4), "s" + i));
+    const merged = mergeIssues(many);
+    const pr = (n, lv) => partRecord("s1", { heading: "Kohorten" }, { issues: Array.from({ length: n }, (x, i) => ({ severity: "minor", issue_de: "P" + i })) }, "m", lv).issues.length;
+    const plan = [{ id: "E1", priority: 1, severity: "critical", clear: false, section: "Einleitung" }, { id: "E2", priority: 2, severity: "major", clear: true, section: "Einleitung" }, { id: "E3", priority: 3, severity: "major", clear: false, section: "Einleitung" }, { id: "E4", priority: 4, severity: "major", clear: true, section: "1 Einleitung" }, { id: "E5", priority: 5, severity: "major", clear: true, section: "Einleitung" }, { id: "E6", priority: 6, severity: "major", clear: null, section: "Fazit" }, { id: "E7", priority: 7, severity: "minor", clear: true, section: "Fazit" }];
+    preselectPlan(plan);
+    const D = directPlan({ reviewers: { X: { issues: [
+      { id: "X1", severity: "major", clear: true, section: "Diskussion", issue_de: "Die Aussage sollte vorsichtiger formuliert und abgeschwächt werden.", suggestion_de: "Relativieren." },
+      { id: "X2", severity: "major", clear: true, section: "Diskussion", issue_de: "Die Quellen wurden nur aus Abstracts bewertet; das ist eine Limitation.", suggestion_de: "Als Limitation nennen." },
+      { id: "X3", severity: "major", clear: true, section: "Diskussion", issue_de: "Kausale Formulierung bei Querschnittsdaten; bitte abschwächen.", suggestion_de: "Assoziativ formulieren." },
+      { id: "X4", severity: "major", clear: true, section: "Diskussion", issue_de: "Weitere Limitationen ergänzen.", suggestion_de: "Mehr Forschung ist nötig." },
+      { id: "X5", severity: "major", clear: true, section: "Methodik", issue_de: "Die Methodik berichtet nicht, dass die Extraktion auf Grundlage der Abstracts erfolgte.", suggestion_de: "Datengrundlage im Methodenteil angeben." }] } } });
+    return { merged: merged.length, sec: [pr(4, "balanced"), pr(4, "strict"), pr(4, "lenient"), pr(9, undefined)], glob: partRecord("global", null, { issues: Array.from({ length: 9 }, (x, i) => ({ issue_de: "G" + i })) }, "m", "strict").issues.length,
+      sel: plan.filter((x) => x.selected).map((x) => x.id).join(","), dSel: D.plan.filter((x) => x.selected).map((x) => x.from[0]).join(","), dDnc: D.do_not_change.flatMap((d) => d.ids).sort().join(","), guardVisible: D.plan.length === 5 && D.plan.filter((x) => x.guard).length === 3 };
+  });
+  ok("O Gutachten", "Zusammenführung höchstens 8 Punkte je Rolle; Abschnittsteil höchstens 2 (streng 3), Gesamtdurchgang höchstens 5", o4.merged === 8 && o4.sec.join() === "2,3,2,2" && o4.glob === 5, JSON.stringify({ merged: o4.merged, sec: o4.sec, glob: o4.glob }));
+  ok("O Gutachten", "Vorauswahl: kritisch und gravierend-eindeutig, höchstens 3 je Abschnitt; gravierend mit clear: false oder ohne Angabe nicht ausgewählt", o4.sel === "E1,E2,E4", o4.sel);
+  ok("O Gutachten", "Schutzregel ohne Herausgeber (Einzelgutachten): Abschwächung ohne Fehlaussage, Abstract-Grundlage als Limitation und pauschale Limitationen nicht vorausgewählt, aber sichtbar; Kausalfehler und Methodenbericht bleiben", o4.dSel === "X3,X5" && o4.dDnc === "X1,X2,X4" && o4.guardVisible, JSON.stringify(o4));
+  const o5 = await page.evaluate(() => {
+    const keep = S.settings.maxRevCycles; delete S.settings.maxRevCycles; const def = maxRevCycles();
+    const it = (sev, st, n) => ({ severity: sev, selected: true, done: false, rev: { status: st, attempts: n } });
+    const a = [autoRetryable(it("critical", "partial", 1)), autoRetryable(it("major", "partial", 1)), autoRetryable(it("critical", "unresolved", 1))];
+    S.settings.maxRevCycles = 2; const b = [autoRetryable(it("critical", "partial", 1)), autoRetryable(it("critical", "unresolved", 1)), autoRetryable(it("major", "unresolved", 1)), autoRetryable(it("critical", "check", 1)), autoRetryable({ verdict: "contradicted", rev: { status: "unresolved", attempts: 1 } })];
+    if (keep === undefined) delete S.settings.maxRevCycles; else S.settings.maxRevCycles = keep;
+    const acc = [partialAccepted({ verify: { contentLost: [] } }), partialAccepted({ verify: { contentLost: ["Zahl 42 entfallen"] } })];
+    return { def, a, b, acc, vp: promptVerifyRevision(S.project, { heading: "X" }, "a", "b", ["Punkt"], 100) };
+  });
+  ok("O Revision", "maxRevCycles hat den Standard 1; ein Punkt mit „partial“ wird nicht automatisch erneut überarbeitet; Wiederholung nur für kritische Punkte mit „unresolved“", o5.def === 1 && o5.a.join() === "false,false,false" && o5.b.join() === "false,true,false,false,true", JSON.stringify(o5));
+  ok("O Revision", "Prüfung der Revision: „resolved“ auch bei abweichender Formulierung; „partial“ gilt ohne Inhaltsverlust als angenommen", o5.acc.join() === "true,false" && o5.vp.includes("\"resolved\" if the concrete problem is fixed, even if the wording differs from the reviewer's suggestion"), JSON.stringify(o5.acc));
   ok("Regression", "Keine JavaScript-Fehler im gesamten Durchlauf", !errs.length, errs.slice(0, 3).join(" || "));
   const bad = results.filter((r) => !r.ok);
   fs.writeFileSync(path.join(OUT, "results.json"), JSON.stringify({ at: new Date().toISOString(), passed: results.length - bad.length, total: results.length, results, metrics, mock: true }, null, 1));

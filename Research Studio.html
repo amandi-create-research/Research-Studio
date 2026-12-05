@@ -525,10 +525,10 @@ for (const [k, v] of Object.entries(GENRE_TEXTS)) if (TYPES[k]) { if (!TYPES[k].
 const fixedOutlineOf = (p) => FIXED_OUTLINES[typeInfo(p.type).fixed] || null;
 const secHeadOnly = (sec) => !!(sec && sec.headingOnly);
 const secIsEmpty = (sec) => !secHeadOnly(sec) && !(S.sections[sec.id] && S.sections[sec.id].text);
-const APP_VERSION = "2.5";
+const APP_VERSION = "2.6";
 /* version of the prompts sent to the language models; stored with every written or revised section and every logged call,
    so that quality checks can be compared across prompt changes (raise the last digit for wording changes, the middle one for new rules) */
-const PROMPT_VERSION = "2.5.0";
+const PROMPT_VERSION = "2.6.0";
 const TYPE_GROUPS = [["review", "Übersichtsarbeiten und Artikel"], ["format", "Weitere Publikationsformate"], ["chapter", "Kapitel einer Qualifikationsarbeit"]];
 const typeInfo = (type) => TYPES[type] || TYPES.narrative;
 const TYPE_HINTS = {
@@ -2661,13 +2661,13 @@ function promptCondense(p, sec, text, budget, hint) {
 }
 function promptVerifyRevision(p, sec, before, after, items, budget) {
   return [
-    "You are a meticulous managing editor. An AI system revised one section of a manuscript (" + typeInfo(p.type).en + ", written in " + langName(p) + ") in response to reviewer points. Check the revision strictly; judge only from the two texts.",
+    "You are a meticulous managing editor. An AI system revised one section of a manuscript (" + typeInfo(p.type).en + ", written in " + langName(p) + ") in response to reviewer points. Check the revision carefully and fairly; judge only from the two texts.",
     "SECTION: " + sec.heading,
     "REVIEWER POINTS THAT HAD TO BE ADDRESSED:\n" + items.map((x, i) => (i + 1) + ". " + x).join("\n"),
     "TEXT BEFORE THE REVISION:\n<<<\n" + before + "\n>>>",
     "TEXT AFTER THE REVISION:\n<<<\n" + after + "\n>>>",
     "CHECKS:",
-    "- points: for each reviewer point, is the criticism remedied in the text after the revision? \"resolved\" (fully), \"partial\" or \"unresolved\". A point that is only acknowledged in words, or met by a vague sentence, is not resolved.",
+    "- points: for each reviewer point, is the concrete problem remedied in the text after the revision? \"resolved\" if the concrete problem is fixed, even if the wording differs from the reviewer's suggestion; \"partial\" if the problem is addressed in substance but not completely; \"unresolved\" if it is not addressed. A point that is only acknowledged in words, or met by a vague sentence, is unresolved.",
     "- content_lost: scientific statements, findings, numbers, qualifications or citations that the text before contained, that no reviewer point asked to remove or change, and that the text after no longer contains. Do not list removed repetitions, announcements or filler.",
     "- new_redundancy: statements that the text after makes twice, or newly added sentences that restate what the section already said.",
     "- language_problems: newly introduced convoluted sentences, chains of nominalisations, stock phrases or breaks in the connection between paragraphs. Quote the beginning of the affected sentence.",
@@ -2706,15 +2706,15 @@ function promptAbstract(p, msText) {
 }
 function promptReview(p, msText, legend) {
   return [
-    "You are a senior professor and highly experienced peer reviewer in clinical psychology and psychiatry (high h-index), known for rigorous, critical and direct reviews. Review the following manuscript as for " + (p.journal || "a peer-reviewed journal") + ".",
-    ctxBlock(p), genreBlock(p),
+    REVIEWER_STANCE(p, strictnessOf(p)) + " Your field is clinical psychology and psychiatry. Review the following manuscript as for " + (p.journal || "a peer-reviewed journal") + ".",
+    ctxBlock(p), genreBlock(p), reviewCalibrationBlock(strictnessOf(p)), REVIEW_ABSTRACT_RULE,
     "Check: fit with the reporting standard (" + typeInfo(p.type).guide + "), logic of the argument, justification of the research gap, overclaiming and causal language, redundancy within and between sections, structure, coherence between paragraphs and between sections, coverage of contradicting evidence, limitations, clarity of language (convoluted sentences, chains of nominalisations, stock phrases), and whether statements plausibly match the cited sources. Citations appear as keys like [@R3]; the legend maps keys to sources. Write in German.",
     "LENGTH: The main text has " + msWordStats().total + " words; the binding target is " + targetWords(p) + " words. The revision must not lengthen the manuscript. Prefer suggestions that sharpen, restructure or cut. Where new content is indispensable, name in the same suggestion what the section can lose to make room.",
     p.describeWorkflow ? "" : "OUT OF SCOPE: The manuscript is a working draft; the author documents the search and the division of labour separately. Do not raise as an issue, and do not mention in the verdict, how many databases were searched, that screening or extraction were supported by software or artificial intelligence, or that a second human reviewer is not described. Review the science and the writing.",
     "For each issue, set \"clear\" to true if the point is objectively checkable and a competent author could hardly dispute it (an error, a contradiction, a missing element of the reporting standard, an unsupported or overstated claim, a repetition). Set it to false if the point is a matter of judgement, emphasis or taste.",
     "SOURCE LEGEND:\n" + legend,
     "MANUSCRIPT:\n" + trunc(msText, 150000),
-    "At most 12 issues, the most consequential first; each issue_de and suggestion_de at most 60 words.",
+    "At most " + REVIEW_MAX.whole + " issues, the most consequential first; each issue_de and suggestion_de at most 60 words.",
     'Reply with only JSON: {"verdict_de": string (max 150 words, direct), "recommendation": "accept"|"minor revision"|"major revision"|"reject", "issues": [{"severity": "major"|"minor", "clear": boolean, "section": string (exact section heading), "issue_de": string, "suggestion_de": string, "quote": string (verbatim excerpt from the manuscript, max 25 words, or "")}]}',
   ].filter(Boolean).join("\n\n");
 }
@@ -4661,7 +4661,7 @@ async function reviseCore(sec, instruction, signal, update, note, opts = {}) {
   const problems = () => {
     const out = [];
     if (verify) {
-      verify.points.filter((x) => x.status !== "resolved").forEach((x) => out.push("Reviewer point " + x.n + " is " + (x.status === "partial" ? "only partly" : "not") + " remedied" + (x.note ? " (" + x.note + ")" : "") + ": " + items[x.n - 1].txt));
+      verify.points.filter((x) => x.status === "unresolved").forEach((x) => out.push("Reviewer point " + x.n + " is not remedied" + (x.note ? " (" + x.note + ")" : "") + ": " + items[x.n - 1].txt));
       verify.contentLost.forEach((x) => out.push("Content was lost that no reviewer point asked to remove. Restore it concisely: " + x));
       verify.citationProblems.forEach((x) => out.push("Citation problem: " + x));
       verify.redundancy.forEach((x) => out.push("Remove this new repetition: " + x));
@@ -4710,7 +4710,7 @@ async function reviseCore(sec, instruction, signal, update, note, opts = {}) {
     setSectionText(sec.id, text, note + " · " + wBefore + " → " + checks.words + " Wörter · " + checks.parasUnchanged + " von " + checks.paras + " Absätzen unverändert", flags, true);
     markTransitions(sec, before, text);
     const clean = !budgetNote && checks.withinBudget && !checks.lostKeys.length && !checks.unknownKeys.length && !checks.foreignKeys.length && !(verify && (verify.contentLost.length || verify.citationProblems.length || verify.redundancy.length || verify.language.length)) && !(cites && cites.some((c) => c.verdict === "unsupported" || c.verdict === "contradicted"));
-    rep.status = !items ? "committed" : (clean && verify && verify.points.every((x) => x.status === "resolved")) ? "verified" : "flagged";
+    rep.status = !items ? "committed" : (clean && verify && verify.points.every((x) => x.status === "resolved" || x.status === "partial")) ? "verified" : "flagged";
     rep.clean = clean;
     if (S.review) S.review.claimsStale = true;
   }
@@ -4929,7 +4929,7 @@ function stagePruefung() {
         h("div", { class: "grid2", style: "margin-top:12px" },
           field("Wortbudget bei Gutachterkorrekturen", sel(st.revBudget || "nogrowth", [{ v: "nogrowth", l: "Keine Erhöhung der Wortzahl (Standard)" }, { v: "target", l: "Wachstum bis zum Wortziel des Abschnitts" }, { v: "limit", l: "Wachstum bis zur Obergrenze" }], (v) => { st.revBudget = v; saveSettingsSoon(); render(); }, { id: "rv-budget" }), "Gilt für alle Projekte."),
           field("Toleranz über dem Wortziel (%)", inp(st.wordTol == null ? 10 : st.wordTol, (v) => { st.wordTol = Math.min(30, Math.max(0, Number(v) || 0)); saveSettingsSoon(); }, { id: "rv-tol", type: "number", min: 0, max: 30, step: 1 }), "Ab dieser Grenze verdichtet die App automatisch."),
-          field("Höchstzahl automatischer Revisionsversuche je Punkt", sel(maxRevCycles(), [1, 2, 3].map((n) => ({ v: n, l: n + (n === 1 ? " Versuch" : " Versuche") })), (v) => { st.maxRevCycles = Number(v); saveSettingsSoon(); }, { id: "rv-max" }), "Danach bleibt ein Punkt offen und wartet auf deine Entscheidung. Es gibt keine Schleife bis zu einer KI-Punktzahl."))),
+          field("Höchstzahl automatischer Revisionsversuche je Punkt", sel(maxRevCycles(), [1, 2, 3].map((n) => ({ v: n, l: n + (n === 1 ? " Versuch" : " Versuche") })), (v) => { st.maxRevCycles = Number(v); saveSettingsSoon(); }, { id: "rv-max" }), "Standard 1. Automatisch wiederholt werden nur kritische Punkte, die nach der Prüfung nicht behoben sind; eine Teilbehebung ohne Inhaltsverlust gilt als angenommen. Alle übrigen offenen Punkte warten auf deine Entscheidung."))),
       rv.panel && rv.panel.editor ? h("div", { class: "between" }, h("span", { class: "small muted" }, "Antwortschreiben an die Gutachter aus Kommentaren, Revisionsplan und geprüften Revisionen, mit Platzhaltern für deine Begründungen."), btn("Antwort an die Gutachter (.md)", () => saveFile(slug(p.title) + "-antwort-gutachter.md", buildResponseDoc(), "Antwortschreiben"), { size: "sm", icon: "dl" })) : null,
       reps.length ? h("div", { class: "stack-s" }, h("div", { class: "label" }, "Revisionsprotokoll"), reps.slice(0, 6).map(revisionCard),
         reps.length > 6 ? h("details", null, h("summary", { class: "small", style: "cursor:pointer" }, (reps.length - 6) + " ältere Revisionen"), h("div", { class: "stack-s", style: "margin-top:8px" }, reps.slice(6).map(revisionCard))) : null) : null));
@@ -5205,9 +5205,12 @@ function matchSection(name, quote) {
   return s || null;
 }
 const reviewIssues = () => { const rv = S.review || {}; return [...[rv.gutachten, rv.gutachten2].flatMap((g) => (g && g.issues) || []), ...((rv.panel && rv.panel.editor && rv.panel.editor.plan) || [])]; };
-const maxRevCycles = () => Math.max(1, Math.min(5, Number(S.settings.maxRevCycles) || 2));
-/* Automatic revision attempts per item are limited; an item that could not be matched to a section or that failed the word budget is not retried automatically. */
-const autoRetryable = (x) => !x.rev || ((x.rev.attempts || 0) < maxRevCycles() && ["partial", "unresolved", "check"].includes(x.rev.status));
+/* v2.6: one automatic revision round by default (a choice of the author in the settings is kept) */
+const maxRevCycles = () => Math.max(1, Math.min(5, Number(S.settings.maxRevCycles) || 1));
+/* Automatic revision attempts per item are limited. v2.6: only critical points (and contradicted statements) that stayed "unresolved"
+   are retried automatically; a "partial" point without loss of content counts as accepted, all other open points wait for the author. */
+const isCriticalItem = (x) => x.severity === "critical" || x.verdict === "contradicted";
+const autoRetryable = (x) => !x.rev || ((x.rev.attempts || 0) < maxRevCycles() && x.rev.status === "unresolved" && isCriticalItem(x));
 const pendingRevisionItems = (auto) => [...reviewIssues(), ...visibleClaims()].filter((x) => x.selected && !x.done && (!auto || autoRetryable(x)));
 function doApplyRevisions() { run("Revision", (ctx) => applyRevisionsCore(ctx, {}), { kind: "revise", deps: ["manuscript"] }); }
 /* Works the selected reviewer points and source-check findings into the affected sections. A point counts as done only when the
@@ -5241,9 +5244,10 @@ async function applyRevisionsCore({ signal, update }, { auto } = {}) {
     const rep = await reviseCore(sec, items.map((x, n) => (n + 1) + ". " + x.txt).join("\n"), signal, (d) => update("Abschnitt " + i + " von " + entries.length + " · " + d, (i - 0.5) / entries.length), "Revision nach Prüfung (" + items.length + " Punkte)", { items, extraKeys });
     items.forEach((x, n) => {
       const it = x.item; const v = rep.verify && rep.verify.points[n]; const attempts = ((it.rev && it.rev.attempts) || 0) + 1; const base = { at: rep.at, rid: rep.id, attempts };
+      const okPartial = v && v.status === "partial" && partialAccepted(rep);
       if (rep.status === "rejected") { it.done = false; it.rev = Object.assign(base, { status: "rejected", note: rep.reason }); }
-      else if (v && v.status === "resolved" && rep.clean) { it.done = true; it.rev = Object.assign(base, { status: "verified", note: v.note }); }
-      else if (v && v.status === "resolved") { it.done = false; it.selected = false; it.rev = Object.assign(base, { status: "check", note: rep.budgetNote ? "Die Ergänzung passte nicht vollständig in das Wortbudget: " + rep.budgetNote : "Der Punkt ist behoben; die Prüfung des Abschnitts ergab aber Befunde. Sieh dir das Revisionsprotokoll an." }); }
+      else if (v && (v.status === "resolved" || okPartial) && rep.clean) { it.done = true; it.rev = Object.assign(base, { status: "verified", partial: !!okPartial, note: okPartial ? "Teilweise behoben und angenommen (kein Inhaltsverlust). " + v.note : v.note }); }
+      else if (v && (v.status === "resolved" || okPartial)) { it.done = false; it.selected = false; it.rev = Object.assign(base, { status: "check", note: rep.budgetNote ? "Die Ergänzung passte nicht vollständig in das Wortbudget: " + rep.budgetNote : "Der Punkt ist behoben; die Prüfung des Abschnitts ergab aber Befunde. Sieh dir das Revisionsprotokoll an." }); }
       else { it.done = false; it.rev = Object.assign(base, { status: v ? v.status : "unresolved", note: v ? v.note : "Die Prüfung konnte nicht abgeschlossen werden." }); }
     });
     tally[rep.status] = (tally[rep.status] || 0) + 1;
@@ -5255,6 +5259,8 @@ async function applyRevisionsCore({ signal, update }, { auto } = {}) {
   toast("Revision: " + tally.verified + " Abschnitte geprüft und bestanden" + (tally.flagged ? ", " + tally.flagged + " mit Prüfbefund" : "") + (tally.rejected ? ", " + tally.rejected + " verworfen" : "") + ". Manuskript " + st.total + " Wörter (Vorgabe " + st.target + ")." + (unmatched.length ? " " + unmatched.length + " Punkte ließen sich keinem Abschnitt zuordnen." : ""), tally.rejected ? "bad" : "");
   logEvent("Revision" + (auto ? " (Autopilot)" : "") + ": " + entries.length + " Abschnitte, davon " + tally.verified + " geprüft und bestanden, " + tally.flagged + " mit Prüfbefund, " + tally.rejected + " verworfen; Manuskript " + st.total + " Wörter");
 }
+/* v2.6: "partial" counts as accepted unless the revision lost content (or weakened the argument, see part 3) */
+const partialAccepted = (rep) => !!rep && !!rep.verify && !rep.verify.contentLost.length && !(rep.weakened && rep.weakened.length);
 function revItems(rep) { const ids = new Set(rep.itemIds || []); return [...reviewIssues(), ...((S.review && S.review.claims) || [])].filter((x) => ids.has(x.id) && x.rev && x.rev.rid === rep.id); }
 function undoRevision(rep) {
   const s = S.sections[rep.sid]; const i = s ? (s.history || []).findIndex((v) => v.id && v.id === rep.histId) : -1;
@@ -5557,7 +5563,7 @@ function capPages(pages, max) { const out = []; let n = 0; for (const pg of page
 function issuesList(g) {
   const sevChip = (s) => s === "major" ? chip("gravierend", "bad") : chip("gering", "warn");
   return h("div", { class: "stack-s" }, (g.issues || []).map((x) => h("label", { class: "rec", style: "cursor:pointer" }, h("div", { class: "row", style: "flex-wrap:nowrap;align-items:flex-start" }, h("input", { type: "checkbox", checked: !!x.selected, style: "margin-top:3px;accent-color:var(--accent)", onchange: (e) => { x.selected = e.target.checked; saveReviewSoon(); render(); } }),
-    h("div", { class: "stack-s", style: "min-width:0" }, h("div", { class: "row" }, sevChip(x.severity), x.clear === true ? chip("eindeutig", "acc", { title: "Objektiv prüfbarer Punkt" }) : x.clear === false ? chip("Ermessensfrage", "", { title: "Eine Frage von Gewichtung oder Stil. Entscheide selbst, ob du ihn übernimmst." }) : null, chip(x.section || "allgemein"), revChip(x)), h("div", null, x.issue_de), x.suggestion_de ? h("div", { class: "small muted" }, "Vorschlag: " + x.suggestion_de) : null, x.quote ? h("blockquote", { class: "q" }, x.quote) : null)))));
+    h("div", { class: "stack-s", style: "min-width:0" }, h("div", { class: "row" }, sevChip(x.severity), x.clear === true ? chip("eindeutig", "acc", { title: "Objektiv prüfbarer Punkt" }) : x.clear === false ? chip("Ermessensfrage", "", { title: "Eine Frage von Gewichtung oder Stil. Entscheide selbst, ob du ihn übernimmst." }) : null, chip(x.section || "allgemein"), x.guard ? chip("Schutzregel", "", { title: x.guard }) : null, revChip(x)), h("div", null, x.issue_de), x.guard ? h("div", { class: "small muted" }, x.guard) : null, x.suggestion_de ? h("div", { class: "small muted" }, "Vorschlag: " + x.suggestion_de) : null, x.quote ? h("blockquote", { class: "q" }, x.quote) : null)))));
 }
 function doGutachten2() { run("Zweitgutachten", gutachten2Core); }
 async function gutachten2Core({ signal, update }) { await reviewCore("gutachten2", "second", signal, update); }
@@ -5568,7 +5574,7 @@ async function reviewCore(slot, tier, signal, update) {
   const ms = ((p.ms && p.ms.abstract) ? "ABSTRACT\n" + p.ms.abstract + "\n\n" : "") + msPlainText(true);
   const r = await ai(promptReview(p, ms, legend), { task: "review", tierOverride: tier === "second" ? "second" : null, json: true, signal, partialOnFail: true });
   S.review[slot] = { verdict_de: str(r.verdict_de), recommendation: str(r.recommendation) || "major revision", at: nowISO(), model, modelName: modelInfo(model).name, partial: !!r._partial,
-    issues: arr(r.issues).map((x, i) => ({ id: (second ? "h" : "g") + i, severity: x.severity === "major" ? "major" : "minor", section: str(x.section), clear: typeof x.clear === "boolean" ? x.clear : null, issue_de: str(x.issue_de), suggestion_de: str(x.suggestion_de), quote: str(x.quote), selected: x.severity === "major" && x.clear !== false, done: false })) };
+    issues: preselectPlan(arr(r.issues).slice(0, REVIEW_MAX.whole).map((x, i) => ({ id: (second ? "h" : "g") + i, severity: x.severity === "major" ? "major" : "minor", section: str(x.section), clear: typeof x.clear === "boolean" ? x.clear : null, issue_de: str(x.issue_de), suggestion_de: str(x.suggestion_de), quote: str(x.quote), selected: false, done: false })).map((x) => { const g = protectReason(x); if (g) x.guard = g; return x; })) };
   logEvent((second ? "Zweitgutachten" : "Kritisches Gutachten") + " erstellt (" + modelInfo(model).name + ", " + S.review[slot].recommendation + ")");
   await Store.save(P.part(p.id, "review"), S.review);
 }
@@ -6210,9 +6216,9 @@ function reportingPanel(locked) {
 }
 /* ================= Module G: Specialized multi-agent peer review ================= */
 const REVIEWERS = {
-  A: { de: "Gutachter A · Methodik und Evidenz", en: "Reviewer A (methodology and evidence)", focus: (p) => "research design, quality and weighting of the evidence, methodological transparency, statistical interpretation, causal reasoning, limitations and the reporting standard (" + typeInfo(p.type).guide + ")" },
+  A: { de: "Gutachter A · Methodik und Evidenz", en: "Reviewer A (methodology and evidence)", focus: (p) => "research design, quality and weighting of the evidence, methodological transparency, statistical interpretation, causal reasoning, whether limitations that change the interpretation of the evidence are acknowledged, and the reporting standard (" + typeInfo(p.type).guide + ")" },
   B: { de: "Gutachter B · Originalität und Theorie", en: "Reviewer B (originality and theory)", focus: () => "originality, validity of the stated research gap, theoretical contribution, conceptual precision, fair treatment of counterarguments and alternative explanations, scientific relevance" },
-  X: { de: "Gutachter · umfassend", en: "Reviewer X (comprehensive senior reviewer)", focus: (p) => "the whole manuscript: fit with the reporting standard (" + typeInfo(p.type).guide + "), logic of the argument, justification of the research gap, originality, overclaiming and causal language, redundancy, coherence between sections, coverage of contradicting evidence, limitations and clarity of language" },
+  X: { de: "Gutachter · umfassend", en: "Reviewer X (comprehensive senior reviewer)", focus: (p) => "the whole manuscript: fit with the reporting standard (" + typeInfo(p.type).guide + "), logic of the argument, justification of the research gap, originality, overclaiming and causal language, redundancy, coherence between sections, coverage of contradicting evidence, whether limitations that change the interpretation of the evidence are acknowledged, and clarity of language" },
   C: { de: "Gutachter C · Darstellung und Publikationsreife", en: "Reviewer C (narrative and publication quality)", focus: () => "coherence of the argument across sections, readability, redundancy, academic style, the requirements of the article type and the suitability for the target journal" },
 };
 const REVIEW_MODES = {
@@ -6241,19 +6247,51 @@ function reviewPrefix(p) {
 const REVIEW_MODE_EN = { single: "comprehensive assessment of argument, evidence and presentation in one review", developmental: "conceptual and argumentative improvement", scientific: "methodological and evidence-based assessment", submission: "comprehensive final assessment including reporting transparency and journal requirements" };
 const REVIEW_OUTPUT_RULES = "OUTPUT LIMITS: \"issue_de\" at most 40 words, \"rationale_de\" at most 30 words, \"suggestion_de\" at most 40 words, \"quote\" at most 20 words copied verbatim from the manuscript. Return compact JSON on a single line, without indentation and without blank lines.";
 const REVIEW_SEVERITY_RULE = "severity: \"critical\" (invalidates a central conclusion), \"major\", \"minor\" or \"optional\". \"clear\": true if a competent author could hardly dispute the point, false if it is a matter of judgement.";
+/* ---- v2.6: calibrated review. A point needs a reason that matters for the manuscript; a sound section may return no points. ---- */
+const REVIEW_THRESHOLD_ITEMS = {
+  a: "(a) a central conclusion does not follow from the evidence presented",
+  b: "(b) a statement misrepresents a cited source: it contradicts the source, reports a wrong number, transfers a finding to a population or setting where it changes its meaning, or states causation from associational evidence where the causal reading carries the argument",
+  c: "(c) a reviewer at the target journal would make the point a condition for acceptance",
+  d: "(d) a passage is unclear enough that readers will misunderstand the argument",
+  e: "(e) a relevant counterargument or body of evidence is missing",
+};
+const reviewThreshold = (ids) => "Raise an issue only if at least one of the following applies: " + ids.map((k) => REVIEW_THRESHOLD_ITEMS[k]).join("; ") + ". Everything else is at most \"optional\".";
+const REVIEW_CALIBRATION = {
+  lenient: { de: "wohlwollend", desc: "Nur Schlüsse, die aus der Evidenz nicht folgen, und falsch wiedergegebene Quellen.", intro: "", threshold: reviewThreshold(["a", "b"]), maxSection: 2 },
+  balanced: { de: "ausgewogen", desc: "Dazu Punkte, die eine Zeitschrift zur Bedingung für die Annahme machen würde, und Unklarheiten, die das Argument missverständlich machen (Standard).", intro: "", threshold: reviewThreshold(["a", "b", "c", "d"]), maxSection: 2 },
+  strict: { de: "streng", desc: "Dazu fehlende Gegenargumente oder Evidenz; Maßstab einer führenden Zeitschrift.", intro: "Apply the standard of a demanding reviewer at a leading journal.", threshold: reviewThreshold(["a", "b", "c", "d", "e"]), maxSection: 3 },
+};
+/* fallback for projects of earlier versions: "ausgewogen" */
+const strictnessOf = (p) => (p && REVIEW_CALIBRATION[p.reviewStrictness]) ? p.reviewStrictness : "balanced";
+const REVIEW_PROTECT = "Do not ask to soften, hedge or qualify a claim that is argued, plausible, at least partly supported by the cited sources and consistent with its context. Do not ask for additional limitations, for 'more research is needed', or for more caution in general terms; name a concrete misstatement or leave it. Never raise as an issue or as a limitation that sources were assessed from their abstracts or that full texts were unavailable. Do not ask for additions the word budget cannot hold unless they change a conclusion. A strong, well-argued thesis is a strength of the manuscript.";
+const REVIEW_NO_QUOTA = "Returning no issues is a valid and expected answer for a sound section. Do not fill the maximum number of issues.";
+const REVIEW_MAX = { global: 5, whole: 8, merged: 8 };
+const reviewMaxSection = (strict) => (REVIEW_CALIBRATION[strict] || REVIEW_CALIBRATION.balanced).maxSection;
+const REVIEW_ABSTRACT_RULE = "Never raise as an issue or as a limitation that sources were assessed from their abstracts or that full texts were unavailable.";
 function reviewScopeClause(p, mode) {
-  return mode !== "submission" && !p.describeWorkflow ? "OUT OF SCOPE: The manuscript is a working draft; the author documents the search procedure and the division of labour separately. Do not raise as an issue how many databases were searched, that sources were assessed from abstracts, that screening or extraction were supported by software or artificial intelligence, or that a second human reviewer is not described." : mode === "submission" ? "This is the final review before submission. Methodological transparency is in scope: if the manuscript does not report how the search, selection, data extraction or appraisal were done, or who did them, raise it." : "";
+  const out = [REVIEW_ABSTRACT_RULE];
+  const agg = AGGREGATE_TYPES.has(p.type);
+  if (agg) out.push("In a " + ({ scoping: "scoping review", systematic: "systematic review", metaresearch: "meta-research study" }[p.type]) + " (" + typeInfo(p.type).guide + "), the data basis of the extraction (abstracts or full texts) belongs in the methods section, as the reporting standard requires, and not among the limitations.");
+  if (mode === "submission") {
+    out.push("This is the final review before submission. Methodological transparency is in scope: if the manuscript does not report how the search, selection, data extraction or appraisal were done, or who did them, raise it.");
+    if (agg) out.push("If the methods section does not report the data basis of the extraction, raise it for the methods section; never ask to present it as a limitation.");
+  } else if (!p.describeWorkflow) out.push("OUT OF SCOPE: The manuscript is a working draft; the author documents the search procedure and the division of labour separately. Do not raise as an issue how many databases were searched, that screening or extraction were supported by software or artificial intelligence, or that a second human reviewer is not described.");
+  return out.join(" ");
 }
+const REVIEWER_STANCE = (p, strict) => "You are an experienced and fair reviewer for " + (p.journal || "a peer-reviewed journal") + ". Your aim is a publishable, convincing manuscript, not a flawless one. Judge as a respected colleague who wants the paper to succeed and who distinguishes real problems from matters of taste." + (REVIEW_CALIBRATION[strict].intro ? " " + REVIEW_CALIBRATION[strict].intro : "");
+function reviewCalibrationBlock(strict) { return ["THRESHOLD FOR AN ISSUE: " + REVIEW_CALIBRATION[strict].threshold, "PROTECT SOUND ARGUMENTS: " + REVIEW_PROTECT, REVIEW_NO_QUOTA].join("\n\n"); }
 function reviewerIntro(p, role, mode) {
-  const R = REVIEWERS[role];
-  return ["You are " + R.en + " for " + (p.journal || "a peer-reviewed journal") + ": a senior academic with a high h-index who writes rigorous, direct and specific reviews. " + (role === "X" ? "You are the only reviewer: cover every aspect named below and order the issues by their importance for the manuscript." : "Work independently; other reviewers assess other aspects."),
+  const R = REVIEWERS[role]; const strict = strictnessOf(p);
+  return [REVIEWER_STANCE(p, strict),
+    "ROLE: You are " + R.en + ". " + (role === "X" ? "You are the only reviewer: cover every aspect named below and order the issues by their importance for the manuscript." : "Work independently; other reviewers assess other aspects."),
     "YOUR FOCUS: " + R.focus(p) + ". Raise issues only within your focus.",
-    "REVIEW MODE: " + REVIEW_MODES[mode].de + " (" + REVIEW_MODE_EN[mode] + ")."].join("\n\n");
+    "REVIEW MODE: " + REVIEW_MODES[mode].de + " (" + REVIEW_MODE_EN[mode] + ").",
+    reviewCalibrationBlock(strict)].join("\n\n");
 }
 /* option "Ganzes Manuskript in einem Aufruf" (behaviour of version 2.4, with the compact output of 2.5) */
 function promptReviewer(p, role, mode) {
   return [reviewerIntro(p, role, mode), reviewScopeClause(p, mode), reviewExtraGlobal(p, role, mode),
-    "Each issue must name the affected section with its exact heading, quote the affected passage verbatim where one exists, give the scientific or editorial rationale, and a concrete revision that does not lengthen the manuscript (name what can be cut where new content is indispensable). Where a reporting criterion or evidence standard applies, name it in \"criterion\". No generic feedback. " + REVIEW_SEVERITY_RULE + " At most 10 issues, most consequential first. Write in German.",
+    "Each issue must name the affected section with its exact heading, quote the affected passage verbatim where one exists, give the scientific or editorial rationale, and a concrete revision that does not lengthen the manuscript (name what can be cut where new content is indispensable). Where a reporting criterion or evidence standard applies, name it in \"criterion\". No generic feedback. " + REVIEW_SEVERITY_RULE + " At most " + REVIEW_MAX.whole + " issues, most consequential first. Write in German.",
     REVIEW_OUTPUT_RULES,
     'Reply with only JSON: {"verdict_de": string (max 80 words), "recommendation": "accept"|"minor revision"|"major revision"|"reject", "issues": [{"severity": "critical"|"major"|"minor"|"optional", "clear": boolean, "section": string, "quote": string, "issue_de": string, "rationale_de": string, "suggestion_de": string, "criterion": string}]}',
   ].filter(Boolean).join("\n\n");
@@ -6294,7 +6332,7 @@ function promptReviewSection(p, role, mode, sec) {
     "SECTION TEXT:\n<<<\n" + text + "\n>>>",
     next && np.length ? "START OF THE FOLLOWING SECTION \"" + next.heading + "\" (context only, do not review):\n" + trunc(np[0], 1000) : "This is the last section of the manuscript.",
     keys.size ? "SOURCE LEGEND (keys cited in this section):\n" + legendFor(keys) : "",
-    "Each issue must quote the affected passage verbatim where one exists, give the scientific or editorial rationale and a concrete revision that does not lengthen the manuscript. Where a reporting criterion or evidence standard applies, name it in \"criterion\". No generic feedback; if the section has no substantive problem within your focus, return an empty list. " + REVIEW_SEVERITY_RULE + " At most 4 issues, most consequential first. Write in German.",
+    "Each issue must quote the affected passage verbatim where one exists, give the scientific or editorial rationale and a concrete revision that does not lengthen the manuscript. Where a reporting criterion or evidence standard applies, name it in \"criterion\". No generic feedback; if the section has no substantive problem within your focus, return an empty list. " + REVIEW_SEVERITY_RULE + " At most " + reviewMaxSection(strictnessOf(p)) + " issues, most consequential first. Write in German.",
     'Reply with only JSON: {"issues": [{"severity": "critical"|"major"|"minor"|"optional", "clear": boolean, "quote": string, "issue_de": string, "rationale_de": string, "suggestion_de": string, "criterion": string}]}',
   ].filter(Boolean).join("\n\n");
 }
@@ -6337,7 +6375,7 @@ function promptReviewGlobal(p, role, mode) {
     journalBlock(p), reviewExtraGlobal(p, role, mode),
     "MANUSCRIPT MAP:\n<<<\n" + map + "\n>>>",
     keys.size ? "SOURCE LEGEND (keys cited in the map):\n" + legendFor(keys) : "",
-    "Each issue must name the affected section with its exact heading (\"allgemein\" for the manuscript as a whole), quote the affected passage verbatim where one exists, give the rationale and a concrete revision that does not lengthen the manuscript. " + REVIEW_SEVERITY_RULE + " At most 6 issues, most consequential first. \"verdict_de\" at most 80 words. Write in German.",
+    "Each issue must name the affected section with its exact heading (\"allgemein\" for the manuscript as a whole), quote the affected passage verbatim where one exists, give the rationale and a concrete revision that does not lengthen the manuscript. " + REVIEW_SEVERITY_RULE + " At most " + REVIEW_MAX.global + " issues, most consequential first. \"verdict_de\" at most 80 words. Write in German.",
     'Reply with only JSON: {"verdict_de": string, "recommendation": "accept"|"minor revision"|"major revision"|"reject", "issues": [{"severity": "critical"|"major"|"minor"|"optional", "clear": boolean, "section": string, "quote": string, "issue_de": string, "rationale_de": string, "suggestion_de": string, "criterion": string}]}',
   ].filter(Boolean).join("\n\n");
 }
@@ -6355,7 +6393,7 @@ function quotesOverlap(a, b) {
 }
 const normHead = (x) => normTitle(String(x || "").replace(/^\s*\d+(\.\d+)*\.?\s+/, ""));
 /* points about the same section with an overlapping quote become one point; the more severe judgement and both texts are kept */
-function mergeIssues(list, max = 12) {
+function mergeIssues(list, max = REVIEW_MAX.merged) {
   const out = [];
   for (const x of list) {
     const m = out.find((y) => normHead(y.section) === normHead(x.section) && quotesOverlap(y.quote, x.quote));
@@ -6369,8 +6407,8 @@ function mergeIssues(list, max = 12) {
 }
 const PART_DONE = new Set(["done", "partial"]);
 const partPending = (x) => !x || ["failed", "interrupted", "retry", "running"].includes(x.status);
-function partRecord(id, sec, r, model) {
-  const max = id === "global" ? 6 : id === "whole" ? 12 : 4;
+function partRecord(id, sec, r, model, strict) {
+  const max = id === "global" ? REVIEW_MAX.global : id === "whole" ? REVIEW_MAX.whole : reviewMaxSection(strict);
   const issues = arr(r.issues).slice(0, max).map((x) => ({ severity: normSev(str(x.severity)), clear: typeof x.clear === "boolean" ? x.clear : null, section: sec ? sec.heading : str(x.section), quote: str(x.quote), issue_de: str(x.issue_de), rationale_de: str(x.rationale_de), suggestion_de: str(x.suggestion_de), criterion: str(x.criterion), part: id })).filter((x) => x.issue_de);
   const rec = { status: r._partial ? "partial" : "done", at: nowISO(), model, issues };
   if (r._partial) rec.code = "invalid_json";
@@ -6417,12 +6455,15 @@ function reviewProgressText(P) {
   const done = rs.reduce((a, g) => a + P.partIds.filter((id) => g.parts && g.parts[id] && PART_DONE.has(g.parts[id].status)).length, 0);
   return "Begutachtung: " + done + " von " + total + " Teilen fertig" + (done < total ? ", " + (total - done) + " offen" : "");
 }
+const EDITOR_DO_NOT_CHANGE = "DO NOT CHANGE: Move the following comments into \"do_not_change\", each with a reason, and keep them out of the plan: (1) requests to soften, qualify or add caution to a claim without naming a concrete misstatement; (2) demands for additional limitations; (3) points about assessing sources from their abstracts or about unavailable full texts; (4) suggestions that lengthen the manuscript without changing a conclusion; (5) suggestions that contradict the approved argument plan. Also move comments that would lower the quality of the manuscript or contradict the approved contribution. A strong, well-argued thesis is a strength of the manuscript.";
 function promptEditor(p, P) {
   const issues = Object.entries(P.reviewers).flatMap(([role, r]) => r.issues.map((x) => x.id + " | " + role + " | " + x.severity + (x.clear === false ? " (judgement)" : "") + " | " + x.section + " | " + x.issue_de + (x.suggestion_de ? " → " + x.suggestion_de : "") + (x.quote ? " | quote: \"" + x.quote + "\"" : "")));
   return [ctxBlock(p),
     "You are the handling editor. Consolidate the independent reviews below into a revision plan for the author. You do not see the manuscript; its sections are: " + (p.outline || []).filter((s) => !s.headingOnly).map((s) => s.heading + " (" + words((S.sections[s.id] && S.sections[s.id].text) || "") + " words)").join("; ") + ".",
     p.novelty && p.novelty.contribution ? "THE AUTHOR'S APPROVED CONTRIBUTION: " + p.novelty.contribution : "",
-    "RULES: Merge overlapping comments into one plan item and list all source ids in \"from\". Keep legitimate disagreements between reviewers visible in \"conflicts\" with your recommendation; do not silently resolve them. Put comments that would lower the quality of the manuscript, lengthen it without need, or contradict the approved contribution into \"do_not_change\" with a reason. Prioritise by consequence (1 = most important). Keep the author's wording of the suggestion concrete. Write in German.",
+    p.synthesis && p.synthesis.argument ? "THE AUTHOR'S APPROVED ARGUMENT PLAN:\n" + argumentPlanText(p.synthesis.argument) : "",
+    "RULES: Merge overlapping comments into one plan item and list all source ids in \"from\". Keep legitimate disagreements between reviewers visible in \"conflicts\" with your recommendation; do not silently resolve them. Prioritise by consequence (1 = most important). Keep the author's wording of the suggestion concrete. Write in German.",
+    EDITOR_DO_NOT_CHANGE,
     "REVIEWER COMMENTS (id | reviewer | severity | section | comment → suggestion | quote):\n" + issues.join("\n"),
     'Reply with only JSON: {"summary_de": string (max 120 words), "recommendation": "accept"|"minor revision"|"major revision"|"reject", "plan": [{"from": [string], "priority": number, "severity": "critical"|"major"|"minor"|"optional", "clear": boolean, "section": string, "quote": string, "issue_de": string, "suggestion_de": string}], "conflicts": [{"ids": [string], "description_de": string, "recommendation_de": string}], "do_not_change": [{"ids": [string], "reason_de": string}]}',
   ].filter(Boolean).join("\n\n");
@@ -6430,15 +6471,59 @@ function promptEditor(p, P) {
 const normSev = (s) => SEV[s] ? s : s === "major" ? "major" : "minor";
 function reviewerRecord(role, model, r) {
   return { at: nowISO(), model, modelName: modelInfo(model).name, verdict_de: str(r.verdict_de), recommendation: str(r.recommendation) || "major revision", partial: !!r._partial,
-    issues: arr(r.issues).slice(0, 12).map((x, n) => ({ id: role + (n + 1), role, severity: normSev(str(x.severity)), clear: typeof x.clear === "boolean" ? x.clear : null, section: str(x.section), quote: str(x.quote), issue_de: str(x.issue_de), rationale_de: str(x.rationale_de), suggestion_de: str(x.suggestion_de), criterion: str(x.criterion) })).filter((x) => x.issue_de) };
+    issues: arr(r.issues).slice(0, REVIEW_MAX.whole).map((x, n) => ({ id: role + (n + 1), role, severity: normSev(str(x.severity)), clear: typeof x.clear === "boolean" ? x.clear : null, section: str(x.section), quote: str(x.quote), issue_de: str(x.issue_de), rationale_de: str(x.rationale_de), suggestion_de: str(x.suggestion_de), criterion: str(x.criterion) })).filter((x) => x.issue_de) };
+}
+/* v2.6: preselected for the revision are critical points and major points with clear === true, at most 3 per section and round
+   (in the order of priority). All other points stay visible and can be selected by hand. */
+const PRESELECT_PER_SECTION = 3;
+function preselectPlan(plan, blocked) {
+  const per = new Map();
+  const ord = plan.map((x, i) => [x, i]).sort((a, b) => ((a[0].priority || 0) - (b[0].priority || 0)) || a[1] - b[1]).map((a) => a[0]);
+  for (const x of ord) {
+    const elig = (x.severity === "critical" || (x.severity === "major" && x.clear === true)) && !x.guard && !(blocked && blocked(x));
+    const k = normHead(x.section) || "allgemein"; const n = per.get(k) || 0;
+    x.selected = !!elig && n < PRESELECT_PER_SECTION;
+    if (x.selected) per.set(k, n + 1);
+  }
+  return plan;
+}
+/* v2.6: deterministic guard with the rules of REVIEW_PROTECT. A point that asks to soften a claim without naming a misstatement, asks
+   for further limitations without touching a conclusion, or criticises the assessment of sources from abstracts stays visible but is
+   not preselected; it is listed under "bewusst nicht übernommen" with the reason. Works also without an editor call (single review). */
+const PROTECT_MISSTATEMENT = /widerspr|falsch|fehlerhaft|\bzahl|prozent|kausal|populat|stichprobe|setting|übertr|nicht gedeckt|nicht belegt|nicht gestützt|unbelegt|fehlinterpret|contradict|wrong|causal|misrepresent|misstat/i;
+const PROTECT_RULES = [
+  { re: /(auf grundlage|anhand|aus|nur|lediglich|ausschließlich|allein)\s+(der\s+|von\s+|den\s+)?abstracts?\b|volltexte?\s+(fehl|nicht|lagen|waren|standen)|fehlende[nr]?\s+volltext|from\s+(the\s+|their\s+)?abstracts|full[- ]texts?\s+(were\s+)?(not|un)/i,
+    keep: (t) => /(berichtet|berichten|angeben|angegeben|offenleg|dokumentier|transparen|methodenteil|methodik)/i.test(t) && !/limitation/i.test(t),
+    reason: "Schutzregel: Die Bewertung von Quellen aus Abstracts oder fehlende Volltexte sind kein Gutachterpunkt und keine Limitation." },
+  { re: /abschwäch|relativier|vorsichtiger|zurückhaltender|mehr vorsicht|stärker\s+ein(zu)?schränk|einschränkender|hedg|soften|more cautio/i,
+    keep: (t) => PROTECT_MISSTATEMENT.test(t), reason: "Schutzregel: Bitte um Abschwächung, Einschränkung oder mehr Vorsicht ohne konkrete Fehlaussage." },
+  { re: /(weitere|zusätzliche|mehr)\s+limitation|limitationen?\s+(ergänz|hinzufüg|erweiter|ausführlicher|ausbauen)|(weitere|mehr)\s+forschung\s+(ist\s+)?(nötig|notwendig|erforderlich)|further research is needed|additional limitation/i,
+    keep: (t) => PROTECT_MISSTATEMENT.test(t) || /interpretation|schlussfolgerung|conclusion/i.test(t), reason: "Schutzregel: Forderung nach zusätzlichen Limitationen, ohne dass eine Schlussfolgerung betroffen ist." },
+];
+function protectReason(x) {
+  const t = [x && x.issue_de, x && x.suggestion_de].filter(Boolean).join(" ");
+  for (const r of PROTECT_RULES) if (r.re.test(t) && !r.keep(t)) return r.reason;
+  return "";
+}
+/* adds the guard to a plan: guarded reviewer comments go to do_not_change (unless the editor already put them there) */
+function guardPlan(E, issues) {
+  const dnc = E.do_not_change || (E.do_not_change = []); const listed = new Set(dnc.flatMap((d) => d.ids));
+  const byReason = new Map();
+  for (const x of issues) { const why = protectReason(x); if (why && !listed.has(x.id)) { if (!byReason.has(why)) byReason.set(why, []); byReason.get(why).push(x.id); } }
+  for (const [why, ids] of byReason) dnc.push({ ids, reason_de: why, guard: true });
+  for (const x of E.plan) { const why = protectReason(x); if (why) x.guard = why; }
+  const blocked = new Set(dnc.flatMap((d) => d.ids));
+  preselectPlan(E.plan, (x) => (x.from || []).length > 0 && x.from.every((y) => blocked.has(y)));
+  return E;
 }
 /* plan without editor call: used for a single reviewer, or if the editor call fails */
 function directPlan(P, note) {
   const ord = { critical: 0, major: 1, minor: 2, optional: 3 };
   const all = Object.values(P.reviewers).filter((g) => !g.failed).flatMap((g) => g.issues).sort((a, b) => ord[a.severity] - ord[b.severity]);
   const g0 = Object.values(P.reviewers).find((g) => !g.failed) || {};
-  return { at: nowISO(), model: "", direct: true, summary_de: note || g0.verdict_de || "", recommendation: g0.recommendation || "major revision", conflicts: [], do_not_change: [],
-    plan: all.map((x, n) => ({ id: "E" + (n + 1), from: [x.id], priority: n + 1, severity: x.severity, clear: x.clear, section: x.section, quote: x.quote, issue_de: x.issue_de, suggestion_de: x.suggestion_de, selected: (x.severity === "critical" || x.severity === "major") && x.clear !== false, done: false })) };
+  const E = { at: nowISO(), model: "", direct: true, summary_de: note || g0.verdict_de || "", recommendation: g0.recommendation || "major revision", conflicts: [], do_not_change: [],
+    plan: all.map((x, n) => ({ id: "E" + (n + 1), from: [x.id], priority: n + 1, severity: x.severity, clear: x.clear, section: x.section, quote: x.quote, issue_de: x.issue_de, suggestion_de: x.suggestion_de, selected: false, done: false })) };
+  return guardPlan(E, all);
 }
 /* Reviewers run in parallel (setting: at most 1 to 3 calls at once; after the first rate limit of a run only one). Every finished
    part is saved at once; an incomplete answer is kept with all complete points and retried once; a part that broke off is marked
@@ -6448,10 +6533,10 @@ async function reviewPanelCore({ signal, update }, modeArg, scopeArg) {
   const p = S.project; const rv = S.review; if (rv.panel) upgradePanel(rv.panel);
   const mode = modeArg || (rv.panel && rv.panel.mode) || modeOf(p).review;
   const scope = scopeArg || (rv.panel && rv.panel.mode === mode && rv.panel.scope) || S.settings.reviewScope || "sections";
-  const roles = REVIEW_MODES[mode].roles; const sig = sigManuscript();
-  if (!rv.panel || rv.panel.inputSig !== sig || rv.panel.mode !== mode || rv.panel.scope !== scope) {
+  const roles = REVIEW_MODES[mode].roles; const sig = sigManuscript(); const strict = strictnessOf(p);
+  if (!rv.panel || rv.panel.inputSig !== sig || rv.panel.mode !== mode || rv.panel.scope !== scope || (rv.panel.strict || "balanced") !== strict) {
     if (rv.panel && rv.panel.editor) rv.panelHistory = [Object.assign({}, rv.panel, { archivedAt: nowISO() }), ...(rv.panelHistory || [])].slice(0, 5);
-    rv.panel = { mode, scope, at: nowISO(), inputSig: sig, reviewers: {}, editor: null, notices: [], partIds: scope === "whole" ? ["whole"] : [...reviewSections(p).map((s) => s.id), "global"] }; rv.autoRounds = 0;
+    rv.panel = { mode, scope, strict, at: nowISO(), inputSig: sig, reviewers: {}, editor: null, notices: [], partIds: scope === "whole" ? ["whole"] : [...reviewSections(p).map((s) => s.id), "global"] }; rv.autoRounds = 0;
   }
   const P = rv.panel; P.notices = P.notices || [];
   if (!P.partIds.length || (P.partIds.length === 1 && P.partIds[0] === "global")) throw new Error("Es gibt noch keinen geschriebenen Abschnitt, der begutachtet werden kann.");
@@ -6483,7 +6568,7 @@ async function reviewPanelCore({ signal, update }, modeArg, scopeArg) {
         const body = id === "whole" ? promptReviewer(p, role, mode) : id === "global" ? promptReviewGlobal(p, role, mode) : promptReviewSection(p, role, mode, sec);
         const r = await ai(body, { task, json: true, signal, model, partialOnFail: true, cachePrefix: prefix, capFixed: id !== "whole",
           onInterrupt: (e) => { g.parts[id] = Object.assign({}, kept || {}, { status: "interrupted", code: (e && e.code) || "stream_error", hidden: true, error: errText(e), at: nowISO() }); render(); } });
-        const rec = partRecord(id, sec, r, model);
+        const rec = partRecord(id, sec, r, model, P.strict);
         if (rec.status === "partial" && kept && (kept.issues || []).length > rec.issues.length) rec.issues = kept.issues;
         g.parts[id] = rec;
         if (rec.status === "partial" && attempt === 0) { kept = rec; continue; }
@@ -6518,10 +6603,10 @@ async function reviewPanelCore({ signal, update }, modeArg, scopeArg) {
         const r = await ai(promptEditor(p, P), { task: "editor", json: true, signal });
         const known = new Set(Object.values(P.reviewers).flatMap((x) => x.issues.map((y) => y.id)));
         const dnc = arr(r.do_not_change).map((d) => ({ ids: arr(d.ids).map(str).filter((x) => known.has(x)), reason_de: str(d.reason_de) }));
-        const blocked = new Set(dnc.flatMap((d) => d.ids));
         P.editor = { at: nowISO(), model: routeModel("editor").model, summary_de: str(r.summary_de), recommendation: str(r.recommendation) || "major revision",
           conflicts: arr(r.conflicts).map((c) => ({ ids: arr(c.ids).map(str), description_de: str(c.description_de), recommendation_de: str(c.recommendation_de) })), do_not_change: dnc,
-          plan: arr(r.plan).map((x, n) => { const from = arr(x.from).map(str).filter((y) => known.has(y)); const sv = normSev(str(x.severity)); return { id: "E" + (n + 1), from, priority: Number(x.priority) || n + 1, severity: sv, clear: typeof x.clear === "boolean" ? x.clear : null, section: str(x.section), quote: str(x.quote), issue_de: str(x.issue_de), suggestion_de: str(x.suggestion_de), selected: (sv === "critical" || sv === "major") && x.clear !== false && !from.every((y) => blocked.has(y)), done: false }; }).sort((a, b) => a.priority - b.priority) };
+          plan: arr(r.plan).map((x, n) => { const from = arr(x.from).map(str).filter((y) => known.has(y)); const sv = normSev(str(x.severity)); return { id: "E" + (n + 1), from, priority: Number(x.priority) || n + 1, severity: sv, clear: typeof x.clear === "boolean" ? x.clear : null, section: str(x.section), quote: str(x.quote), issue_de: str(x.issue_de), suggestion_de: str(x.suggestion_de), selected: false, done: false }; }).sort((a, b) => a.priority - b.priority) };
+        guardPlan(P.editor, Object.values(P.reviewers).flatMap((g) => g.issues || []));
         if (!P.editor.plan.length) P.editor = directPlan(P, "Der Herausgeber hat keinen Plan geliefert; die Punkte der Gutachter sind direkt übernommen.");
       } catch (e) { if (e && e.code === "cancelled") throw e; P.editor = directPlan(P, "Die Herausgebersynthese ist fehlgeschlagen (" + errText(e) + "). Die Punkte der Gutachter sind direkt übernommen."); }
     }
@@ -6542,9 +6627,10 @@ function reviewPanelView(locked) {
   const plan = P0 && P0.editor ? P0.editor.plan : [];
   const issueBox = (x, selectable) => h(selectable ? "label" : "div", { class: "rec", style: selectable ? "cursor:pointer" : "" }, h("div", { class: "row", style: "flex-wrap:nowrap;align-items:flex-start" },
     selectable ? h("input", { type: "checkbox", checked: !!x.selected, style: "margin-top:3px;accent-color:var(--accent)", onchange: (e) => { x.selected = e.target.checked; saveReviewSoon(); render(); } }) : null,
-    h("div", { class: "stack-s", style: "min-width:0" }, h("div", { class: "row" }, h("span", { class: "keytag" }, x.id), sevChip(x.severity), x.clear === true ? chip("eindeutig", "acc") : x.clear === false ? chip("Ermessensfrage") : null, chip(x.section || "allgemein"), (x.from || []).length ? chip("aus " + x.from.join(", ")) : null, (x.parts || []).length > 1 ? chip("zusammengeführt aus " + x.parts.length + " Teilen") : null, x.criterion ? chip(x.criterion, "acc") : null, revChip(x)),
-      h("div", null, x.issue_de), x.rationale_de ? h("div", { class: "small muted" }, "Begründung: " + x.rationale_de) : null, x.suggestion_de ? h("div", { class: "small muted" }, "Vorschlag: " + x.suggestion_de) : null, x.quote ? h("blockquote", { class: "q" }, x.quote) : null)));
-  const same = P0 && !stale && P0.mode === mode;
+    h("div", { class: "stack-s", style: "min-width:0" }, h("div", { class: "row" }, h("span", { class: "keytag" }, x.id), sevChip(x.severity), x.clear === true ? chip("eindeutig", "acc") : x.clear === false ? chip("Ermessensfrage") : null, chip(x.section || "allgemein"), (x.from || []).length ? chip("aus " + x.from.join(", ")) : null, (x.parts || []).length > 1 ? chip("zusammengeführt aus " + x.parts.length + " Teilen") : null, x.criterion ? chip(x.criterion, "acc") : null, x.guard ? chip("Schutzregel", "", { title: x.guard }) : null, revChip(x)),
+      h("div", null, x.issue_de), x.guard ? h("div", { class: "small muted" }, x.guard + " Nicht vorausgewählt; du kannst den Punkt von Hand auswählen.") : null, x.rationale_de ? h("div", { class: "small muted" }, "Begründung: " + x.rationale_de) : null, x.suggestion_de ? h("div", { class: "small muted" }, "Vorschlag: " + x.suggestion_de) : null, x.quote ? h("blockquote", { class: "q" }, x.quote) : null)));
+  const strict = strictnessOf(p); const CAL = REVIEW_CALIBRATION[strict];
+  const same = P0 && !stale && P0.mode === mode && (P0.strict || "balanced") === strict;
   const pendOf = (g) => P0 && g ? (P0.partIds || []).filter((id) => partPending(g.parts && g.parts[id])) : [];
   const headOf = (id) => id === "whole" ? "" : id === "global" ? "Gesamtdurchgang" : ((p.outline || []).find((s) => s.id === id) || {}).heading || "Abschnitt";
   const diag = []; let retryable = false;
@@ -6565,11 +6651,12 @@ function reviewPanelView(locked) {
   return panel("Begutachtung", h("div", { class: "btn-row" },
       sel(mode, Object.entries(REVIEW_MODES).map(([v, m]) => ({ v, l: m.de })), (v) => { S.reviewMode = v; render(); }, { id: "rv-mode" }),
       sel(scope, Object.entries(REVIEW_SCOPES).map(([v, l]) => ({ v, l: v === "whole" ? l + (wTotal >= 2500 ? " (nur unter 2500 Wörtern empfohlen)" : "") : l })), (v) => { S.settings.reviewScope = v; saveSettingsSoon(300); render(); }, { id: "rv-scope" }),
+      sel(strict, Object.entries(REVIEW_CALIBRATION).map(([v, c]) => ({ v, l: "Strenge: " + c.de })), (v) => { p.reviewStrictness = v; saveProjectSoon(); render(); }, { id: "rv-strict" }),
       btn(label, () => { if (P0 && P0.editor && !stale && P0.mode === mode) { rv.panel = null; } doReviewPanel(mode, label === "Begutachtung fortsetzen" ? undefined : scope); }, { kind: P0 && P0.editor && !stale ? "" : "primary", icon: "spark", run: true, disabled: locked || !hasText, title: est ? "ca. " + fmtUsd(est.cost + (estE ? estE.cost : 0)) : "" })),
-    h("p", { class: "small muted", style: "max-width:76ch" }, REVIEW_MODES[mode].desc + " " + (scope === "whole" ? "Jeder Gutachter liest das ganze Manuskript in einem Aufruf." : "Jeder Gutachter liest jeden der " + nSec + " Abschnitte einzeln und danach das Manuskript als Ganzes; jeder fertige Teil wird sofort gespeichert, ein Abbruch kostet daher höchstens einen Teil.") + (roles.length === 1 ? " " + (est ? "Geschätzte Kosten " + fmtUsd(est.cost) + "." : "") : " Die Gutachter arbeiten parallel und unabhängig voneinander" + (roles.some((r) => reviewerModel(r) !== reviewerModel(roles[0])) ? " und mit unterschiedlichen Modellen" : "") + "; danach führt ein Herausgeber ihre Kommentare zu einem priorisierten Revisionsplan zusammen. " + (est ? "Geschätzte Kosten " + fmtUsd(est.cost + (estE ? estE.cost : 0)) + "." : ""))),
+    h("p", { class: "small muted", style: "max-width:76ch", id: "rv-desc" }, REVIEW_MODES[mode].desc + " Strenge „" + CAL.de + "“: " + CAL.desc + " Ein Abschnitt ohne Befund ist ein gültiges Ergebnis; Bitten um bloße Abschwächung oder zusätzliche Limitationen werden nicht übernommen. " + (scope === "whole" ? "Jeder Gutachter liest das ganze Manuskript in einem Aufruf." : "Jeder Gutachter liest jeden der " + nSec + " Abschnitte einzeln und danach das Manuskript als Ganzes; jeder fertige Teil wird sofort gespeichert, ein Abbruch kostet daher höchstens einen Teil.") + (roles.length === 1 ? " " + (est ? "Geschätzte Kosten " + fmtUsd(est.cost) + "." : "") : " Die Gutachter arbeiten parallel und unabhängig voneinander" + (roles.some((r) => reviewerModel(r) !== reviewerModel(roles[0])) ? " und mit unterschiedlichen Modellen" : "") + "; danach führt ein Herausgeber ihre Kommentare zu einem priorisierten Revisionsplan zusammen. " + (est ? "Geschätzte Kosten " + fmtUsd(est.cost + (estE ? estE.cost : 0)) + "." : ""))),
     stale ? h("div", { class: "note warn", style: "margin-bottom:10px" }, "Das Manuskript hat sich seit dieser Begutachtung geändert. Die Punkte bleiben nutzbar; für eine aktuelle Einschätzung begutachte erneut.") : null,
     P0 ? h("div", { class: "stack" },
-      h("div", { class: "row small", id: "rv-chips" }, REVIEW_MODES[P0.mode].roles.map(roleChip), Object.keys(P0.reviewers).length > 1 ? chip(P0.editor && P0.editor.direct ? "ohne Herausgebersynthese" : "Herausgeber" + (P0.editor ? ": " + plan.length + " Revisionspunkte" : ": offen"), P0.editor && !P0.editor.direct ? "ok" : "warn", { dot: true }) : null),
+      h("div", { class: "row small", id: "rv-chips" }, chip("Strenge: " + REVIEW_CALIBRATION[P0.strict || "balanced"].de), REVIEW_MODES[P0.mode].roles.map(roleChip), Object.keys(P0.reviewers).length > 1 ? chip(P0.editor && P0.editor.direct ? "ohne Herausgebersynthese" : "Herausgeber" + (P0.editor ? ": " + plan.length + " Revisionspunkte" : ": offen"), P0.editor && !P0.editor.direct ? "ok" : "warn", { dot: true }) : null),
       diag.length ? h("div", { class: "note warn small", id: "rv-diag" }, h("b", null, "Diagnose. "), h("ul", { style: "margin:4px 0 6px;padding-left:18px" }, diag.map((t) => h("li", null, t))),
         retryable ? h("div", null, "Die vorhandenen Punkte sind gespeichert und nutzbar. ", btn(P0.scope === "whole" ? "Nur diese Gutachten wiederholen" : "Offene Teile wiederholen", () => { for (const g of Object.values(P0.reviewers)) for (const id of P0.partIds || []) { const x = g.parts && g.parts[id]; if (x && x.status === "partial") x.status = "retry"; } doReviewPanel(P0.mode); }, { size: "xs", run: true, id: "rv-retry" })) : null) : null,
       P0.editor ? h("div", { class: "stack" },
